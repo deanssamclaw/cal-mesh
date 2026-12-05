@@ -252,3 +252,16 @@ HOLIDAY_TZ=America/Chicago
 # teaches, both sourced. Kansas City-area events first. Stands down on a holiday. Needs
 # RESPONDER_ENABLED and PRESENCE_ENABLED.
 ON_THIS_DAY_ENABLED=false
+# FRIDAY (friday.py): Friday 08:00-12:00 on the clock above, one post with the weekend forecast
+# for WEATHER_POINT. Stands down on a holiday or an on-this-day date: one scheduled post a day.
+# FRIDAY_REPLY_ENABLED answers "Happy Friday" with the same forecast.
+FRIDAY_ENABLED=false
+FRIDAY_REPLY_ENABLED=false
+FRIDAY_MAX_PER_DAY=8
+# CHIEFS (chiefs.py, deploy/systemd/cal-mesh-chiefs.timer): pre-game, each Chiefs score, final.
+# Not counted against the one-a-day scheduled posts. CHIEFS_REPLY_ENABLED answers
+# "chiefs game?" from chiefs-state.json.
+CHIEFS_ENABLED=false
+CHIEFS_REPLY_ENABLED=false
+CHIEFS_MAX_PER_DAY=12
+CHIEFS_SENDER_GAP_S=1800

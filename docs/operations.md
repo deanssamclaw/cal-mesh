@@ -52,6 +52,7 @@ crash/restart without ever dropping packet capture. The dashboard only observes.
 | `cal-mesh-drafts` · `com.cal.mesh-drafts`       | `drafts.py`    | Daily 06:30. Runs Cal's own ladder over every message that was not his, stores what he would have said, and transmits nothing. |
 | `cal-mesh-tracer` · `com.cal.mesh-tracer`       | `tracer.py`    | Every 2 h. Queues traceroutes for the bridge. |
 | `cal-mesh-presence` · `com.cal.mesh-presence`   | `presence.py`  | Every 30 min; sends at most one presence line a day. |
+| `cal-mesh-chiefs` (systemd only)               | `chiefs.py`    | Every minute; posts only around a Chiefs game (pre-game, Chiefs scores, final). |
 
 Restart any: `systemctl --user restart cal-mesh-<name>` (Linux) · `launchctl kickstart -k gui/$(id -u)/com.cal.mesh-<name>` (macOS)
 

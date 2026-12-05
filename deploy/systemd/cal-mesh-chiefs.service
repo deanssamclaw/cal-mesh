@@ -1,0 +1,9 @@
+[Unit]
+Description=cal-mesh Chiefs game posts (one run; started by cal-mesh-chiefs.timer)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/cal-mesh
+ExecStart=%h/cal-mesh/.venv/bin/python %h/cal-mesh/chiefs.py --send
+StandardOutput=append:%h/cal-mesh/chiefs.log
+StandardError=append:%h/cal-mesh/chiefs.log

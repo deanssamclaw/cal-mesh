@@ -105,7 +105,7 @@ OUR_ID_FALLBACK = "!xxxxxxxx"   # Cal HT (real id lives in gitignored status.jso
 # one metric this whole file exists to report. A hand-kept list drifts on every arming, so the
 # fall-through below turns the next omission into a tripwire instead of a silent gap.
 DOER_CAPS = {"weather", "calc", "sunmoon", "nav", "navigation", "sigreport", "capabilities", "kb",
-             "holiday"}
+             "holiday", "friday", "chiefs"}
 
 # The tell that the model answered as a product instead of as this node. A GAP reply matching
 # any of these is the worst kind — it invents a self-description a stranger cannot check. These
@@ -994,7 +994,7 @@ def is_ask(rec, our):
     """True if this record is a question the loop can learn from. See STARVE_D."""
     b = classify(rec, our)
     # A signal test and a holiday wish are answered, but neither is a question to learn from.
-    return b in ASK_BUCKETS or (b == "HIT" and rec.get("capability") not in ("sigreport", "holiday"))
+    return b in ASK_BUCKETS or (b == "HIT" and rec.get("capability") not in ("sigreport", "holiday", "friday", "chiefs"))
 
 
 def audit(agg=None, watermark=None):

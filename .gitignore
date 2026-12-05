@@ -65,3 +65,7 @@ route-ledger.md
 # writes it exists, because config.bak-* already leaked this repo once by not being listed.
 drafts.jsonl
 draft-grades.json
+
+# Friday forecast cache and Chiefs game state (runtime, 2026-12-04)
+friday-forecast.json
+chiefs-state.json
