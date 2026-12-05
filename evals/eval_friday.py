@@ -53,11 +53,11 @@ WX = "Sat 60F mostly cloudy, Sun 54F light rain"
 
 # NWS periods as measured from api.weather.gov on Friday 2026-12-04 evening
 PERIODS = [
-    {"name": "Tonight", "isDaytime": False, "temperature": 47, "temperatureUnit": "F", "shortForecast": "Mostly Cloudy"},
-    {"name": "Saturday", "isDaytime": True, "temperature": 60, "temperatureUnit": "F", "shortForecast": "Mostly Cloudy"},
-    {"name": "Saturday Night", "isDaytime": False, "temperature": 49, "temperatureUnit": "F", "shortForecast": "Rain"},
-    {"name": "Sunday", "isDaytime": True, "temperature": 54, "temperatureUnit": "F", "shortForecast": "Light Rain"},
-    {"name": "Sunday Night", "isDaytime": False, "temperature": 30, "temperatureUnit": "F",
+    {"name": "Tonight", "startTime": "2026-12-04T18:00:00-06:00", "isDaytime": False, "temperature": 47, "temperatureUnit": "F", "shortForecast": "Mostly Cloudy"},
+    {"name": "Saturday", "startTime": "2026-12-05T06:00:00-06:00", "isDaytime": True, "temperature": 60, "temperatureUnit": "F", "shortForecast": "Mostly Cloudy"},
+    {"name": "Saturday Night", "startTime": "2026-12-05T18:00:00-06:00", "isDaytime": False, "temperature": 49, "temperatureUnit": "F", "shortForecast": "Rain"},
+    {"name": "Sunday", "startTime": "2026-12-06T06:00:00-06:00", "isDaytime": True, "temperature": 54, "temperatureUnit": "F", "shortForecast": "Light Rain"},
+    {"name": "Sunday Night", "startTime": "2026-12-06T18:00:00-06:00", "isDaytime": False, "temperature": 30, "temperatureUnit": "F",
      "shortForecast": "Chance Light Rain then Partly Cloudy"},
 ]
 
@@ -76,6 +76,8 @@ def run():
     ck("summary: Celsius refused", fri.summarize([dict(p, temperatureUnit="C") for p in PERIODS]) is None)
     ck("summary: nonsense temperatures refused",
        fri.summarize([dict(p, temperature=900) for p in PERIODS]) is None)
+    hol_p = [dict(p, name="Independence Day") if p["name"] == "Sunday" else p for p in PERIODS]
+    ck("summary: a holiday-named period is still Sunday", fri.summarize(hol_p) == WX, fri.summarize(hol_p))
     ck("summary: garbage is None", fri.summarize("x") is None and fri.summarize(None) is None)
 
     d = tempfile.mkdtemp(prefix="evalfri-")
@@ -239,6 +241,16 @@ def run():
         ob = outbox()
         ck("e2e: Christmas on a Friday is the holiday's post alone",
            [s for s, _ in ob] == ["holiday"], ob)
+        cfg_txt = open(os.path.join(base, "config")).read()
+        open(os.path.join(base, "config"), "w").write(cfg_txt.replace("HOLIDAY_ANNOUNCE_ENABLED=true",
+                                                                       "HOLIDAY_ANNOUNCE_ENABLED=false"))
+        reset()
+        at(XMAS, 9, 30)
+        at(XMAS, 15)
+        ob = outbox()
+        ck("e2e: with the holiday post disarmed, the Friday post takes the day",
+           [s for s, _ in ob] == ["friday"], ob)
+        open(os.path.join(base, "config"), "w").write(cfg_txt)
 
         reset([{"date": "12-04", "year": 1990, "place": "x", "event": "An event.",
                 "takeaway": "A lesson.", "event_source": "https://x.gov/a", "event_quote": "q" * 30,

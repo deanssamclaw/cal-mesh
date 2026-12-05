@@ -23,6 +23,7 @@ import json
 import os
 import re
 import time
+from datetime import datetime
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(BASE, "friday-forecast.json")
@@ -58,17 +59,22 @@ def _day(p, label):
 
 def summarize(periods):
     """"Sat 48F sunny, Sun 52F chance rain" from NWS forecast periods, or None. Daytime periods
-    named Saturday and Sunday only; both or nothing."""
+    starting on Saturday and Sunday only; both or nothing."""
     if not isinstance(periods, list):
         return None
     sat = sun = None
     for p in periods:
         if not isinstance(p, dict) or p.get("isDaytime") is not True:
             continue
-        n = str(p.get("name", "")).strip().lower()
-        if n == "saturday" and sat is None:
+        # By the period's start date, not its name: a holiday renames the period (review
+        # 2026-12-04), and a name is not a date.
+        try:
+            wd = datetime.fromisoformat(str(p.get("startTime"))).weekday()
+        except (TypeError, ValueError):
+            wd = {"saturday": 5, "sunday": 6}.get(str(p.get("name", "")).strip().lower())
+        if wd == 5 and sat is None:
             sat = _day(p, "Sat")
-        elif n == "sunday" and sun is None:
+        elif wd == 6 and sun is None:
             sun = _day(p, "Sun")
     parts = [x for x in (sat, sun) if x]
     return ", ".join(parts) if len(parts) == 2 else None

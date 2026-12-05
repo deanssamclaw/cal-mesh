@@ -51,6 +51,8 @@ PREGAME_UNTIL_S = 15 * 60        # latest, before kickoff
 WATCH_FROM_S = 10 * 60           # start polling the scoreboard this long before kickoff
 GAME_SPAN_S = 6 * 3600           # stop watching this long after kickoff, final or not
 HOLD_S = 120
+TRY_WINDOW_S = 600               # a +1/+2 this soon after an aired 6-point touchdown is its try
+CORRECTION_HOLD_S = 300          # a score coming OFF the board must stand this long
 MAX_POSTS_PER_GAME = 15
 LIVE_FRESH_S = 300               # the responder trusts a live snapshot only this long
 ESPN_TZ = ZoneInfo("America/New_York")   # the scoreboard's ?dates= day (verified 2026-12-04:
@@ -164,11 +166,33 @@ def score_kind(summary, home, prev_kc, kc):
             after = int(p["homeScore"] if home else p["awayScore"])
         except (KeyError, TypeError, ValueError):
             continue
-        if prev_kc < after <= kc:
+        # A touchdown aired before its try: the play already carries the after-try score.
+        if prev_kc < after <= kc or (kc - prev_kc == 6 and kc < after <= kc + 2
+                                     and str((p.get("type") or {}).get("abbreviation")) == "TD"):
             plays.append(p)
     if len(plays) != 1:
         return "score"
     return KIND.get(str((plays[0].get("type") or {}).get("abbreviation", "")), "score")
+
+
+def summary_max(summary, home):
+    """The Chiefs' score after their last scoring play in the summary, or None if unreadable."""
+    best = None
+    try:
+        plays = summary["scoringPlays"]
+    except (KeyError, TypeError):
+        return None
+    if not isinstance(plays, list):
+        return None
+    for p in plays:
+        try:
+            if p["team"]["abbreviation"] != TEAM:
+                continue
+            v = int(p["homeScore"] if home else p["awayScore"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        best = v if best is None else max(best, v)
+    return 0 if best is None else best
 
 
 # --- text -----------------------------------------------------------------------------------
@@ -215,7 +239,33 @@ def load_state(path=None):
     if not isinstance(st, dict) or not isinstance(st.get("games", {}), dict) \
             or not isinstance(st.get("schedule", []), list):
         return None
+    # Entry by entry: a malformed record is dropped, never a crash every minute (review
+    # 2026-12-04). A dropped game record restarts as a first look, which posts nothing old.
+    st["schedule"] = [g for g in st.get("schedule", []) if _ok_game(g)]
+    st["games"] = {k: v for k, v in st.get("games", {}).items() if isinstance(k, str) and _ok_rec(v)}
+    if not isinstance(st.get("live"), dict):
+        st.pop("live", None)
     return st
+
+
+def _num_(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v
+
+
+def _ok_game(g):
+    return (isinstance(g, dict) and isinstance(g.get("id"), str) and _num_(g.get("kick"))
+            and isinstance(g.get("opp"), str) and isinstance(g.get("home"), bool))
+
+
+def _pair(v):
+    return v is None or (isinstance(v, list) and len(v) == 2 and all(_num_(x) for x in v))
+
+
+def _ok_rec(r):
+    return (isinstance(r, dict) and isinstance(r.get("pregame"), bool)
+            and isinstance(r.get("final"), bool) and _num_(r.get("posts"))
+            and _pair(r.get("aired")) and _pair(r.get("seen"))
+            and (r.get("since") is None or _num_(r.get("since"))))
 
 
 def _save(st, path):
@@ -228,17 +278,31 @@ def refresh_schedule(st, now, get):
     """Refetch the schedule when stale. A failed fetch keeps what we had."""
     if isinstance(st.get("schedule_ts"), (int, float)) and 0 <= now - st["schedule_ts"] < SCHED_TTL_S:
         return False
+    # Per season type: a type whose fetch fails keeps the games it had (review 2026-12-04: a
+    # failed postseason fetch used to drop a playoff game mid-watch, final included).
+    old = {g["id"]: g for g in st.get("schedule") or [] if isinstance(g, dict) and "id" in g}
     games = {}
     ok = False
     for t in (2, 3):
         try:
-            for g in parse_schedule(get(SCHED_URL.format(t=t))):
+            got = parse_schedule(get(SCHED_URL.format(t=t)))
+            for g in got:
+                g["stype"] = t
                 games[g["id"]] = g
-            ok = ok or t == 2
+            ok = True
         except Exception:
-            continue
+            for g in old.values():
+                if g.get("stype", 2) == t:
+                    games.setdefault(g["id"], g)
     if not ok:
         return False
+    for gid, g in old.items():                   # a game being watched is never dropped
+        if gid not in games and abs(now - g.get("kick", 0)) <= GAME_SPAN_S + PREGAME_FROM_S:
+            games[gid] = g
+    for gid, g in games.items():                 # live fields we already know outrank a stale list
+        o = old.get(gid)
+        if o and o.get("completed") and not g.get("completed"):
+            g.update({k: o[k] for k in ("state", "completed", "status", "kc", "opp_score") if k in o})
     st["schedule"] = sorted(games.values(), key=lambda g: g["kick"])
     st["schedule_ts"] = now
     return True
@@ -275,6 +339,8 @@ def step(cfg, st, now, get, quiet, util_ok, tz):
         return r["posts"] < MAX_POSTS_PER_GAME
 
     if (not r["pregame"] and g["kick"] - PREGAME_FROM_S <= now < g["kick"] - PREGAME_UNTIL_S):
+        if g.get("state", "pre") != "pre" or g.get("status", "STATUS_SCHEDULED") != "STATUS_SCHEDULED":
+            return out, "pregame_not_scheduled"     # postponed, cancelled, or already under way
         if quiet and util_ok and room():
             out.append(pregame_text(g, tz))
             r["pregame"] = True
@@ -299,6 +365,10 @@ def step(cfg, st, now, get, quiet, util_ok, tz):
     if live["state"] not in ("in", "post") or live["kc"] is None or live["opp_score"] is None:
         return out, "not_started"
     kc, opp = live["kc"], live["opp_score"]
+    if r["aired"] is None and live["state"] == "post":
+        # First look is after the game (timer down, or state lost): the final is old news.
+        r["final"], r["aired"] = True, [kc, opp]
+        return out, "joined_after_final"
     if r["aired"] is None:
         # First look at a game already under way (the timer was down at kickoff): points on
         # the board are old news, taken as aired, never posted late.
@@ -320,18 +390,31 @@ def step(cfg, st, now, get, quiet, util_ok, tz):
     akc = r["aired"][0]
     if kc == akc:
         return out, "no_chiefs_score"
-    if now - r["since"] < HOLD_S:
+    if now - r["since"] < (HOLD_S if kc > akc else CORRECTION_HOLD_S):
         return out, "holding"
+    if (kc > akc and kc - akc in (1, 2) and isinstance(r.get("try_until"), (int, float))
+            and now <= r["try_until"]):
+        # The try after a touchdown that aired at 6: part of that score, not a new one.
+        r["aired"], r["try_until"] = [kc, opp], None
+        return out, "try_folded"
     if not (util_ok and room()):
         return out, "score_waiting"
+    try:
+        summary = get(SUMMARY_URL.format(id=g["id"]))
+    except Exception:
+        summary = None
     if kc > akc:
-        try:
-            kind = score_kind(get(SUMMARY_URL.format(id=g["id"])), g["home"], akc, kc)
-        except Exception:
-            kind = "score"
+        kind = score_kind(summary, g["home"], akc, kc)
         out.append(score_text(kind, kc, opp, g["opp"]))
+        r["try_until"] = now + TRY_WINDOW_S if (kind == "touchdown" and kc - akc == 6) else None
     else:
+        # A score off the board airs a correction only when the play-by-play agrees: a
+        # scoreboard that briefly serves an old score is not a reversal (review 2026-12-04).
+        top = summary_max(summary, g["home"])
+        if top is None or top >= akc:
+            return out, "correction_unconfirmed"
         out.append(correction_text(kc, opp, g["opp"]))
+        r["try_until"] = None
     r["aired"] = [kc, opp]
     r["posts"] += 1
     return out, "score"
@@ -378,7 +461,8 @@ def answer(st, now, tz, cheer=False):
         q = _quarter(live.get("period"))
         tail = f", {live.get('clock')} {q}" if q and live.get("clock") else ""
         return f"Chiefs {live['kc']}, {live['opp']} {live['opp_score']}{tail}."
-    if live and live.get("state") == "in":
+    if (live and live.get("state") == "in"
+            and any(g.get("id") == live.get("id") and 0 <= now - g["kick"] <= GAME_SPAN_S for g in sched)):
         return None                                  # a game is on and we are not current
     parts = []
     last = [g for g in sched if g.get("completed") and g.get("kc") is not None
@@ -386,7 +470,7 @@ def answer(st, now, tz, cheer=False):
     if last and not cheer:
         g = last[-1]
         parts.append(f"Last: Chiefs {g['kc']}, {g['opp']} {g['opp_score']}.")
-    nxt = [g for g in sched if not g.get("completed") and g["kick"] > now - GAME_SPAN_S
+    nxt = [g for g in sched if not g.get("completed") and g["kick"] > now
            and g.get("state") != "post"]
     if nxt:
         g = nxt[0]
@@ -407,10 +491,11 @@ _CHEERS = ("let's go chiefs", "lets go chiefs", "go chiefs go", "go chiefs", "ch
 _ASK = frozenset("""
     what whats what's is are was were the did do does when who how hows how's
     score scores scoring game games play playing plays today tonight tomorrow next
-    kickoff kick off time winning win won lose losing lost doing kc anyone anybody know
-    at on vs this week weekend going it they 's s up chiefs
+    kickoff kick off time winning win won lose losing lost doing kc
+    on vs this week weekend it they 's s up chiefs
 """.split())
 _MAX_WORDS = 12
+_PERSON = frozenset("you your yours ya y'all yall anyone anybody everyone everybody us our we i".split())
 
 
 def match_ask(text):
@@ -425,6 +510,9 @@ def match_ask(text):
         return None
     if "?" in words:
         rest = [w for w in words if w != "?"]
+        # A question to a person ("are you going to the chiefs game?") is not one to Cal.
+        if any(w in _PERSON for w in rest):
+            return None
         return "ask" if all(w in _ASK or w in _hol._OK for w in rest) else None
     for c in _CHEERS:
         cw = c.split()

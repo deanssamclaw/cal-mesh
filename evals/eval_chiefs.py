@@ -191,23 +191,53 @@ def run():
     t += 60
     out, _ = tick(t)
     ck("then airs", out == ["Chiefs touchdown! Chiefs 17, Bengals 7."], out)
-    espn.set(10, 7)                                   # overturned after it aired
+    espn.set(10, 7)                                   # a stale board: the play is still there
+    t += 60
+    tick(t)
+    t += 400
+    ck("a board glitch is not a reversal while the play-by-play keeps the score", tick(t)[0] == [])
+    espn.set(17, 7)
+    t += 60
+    tick(t)
+    t += 400
+    ck("and the score is not aired again when the board recovers", tick(t)[0] == [])
+    espn.plays.pop()                                  # overturned after it aired
+    espn.set(10, 7)
     t += 60
     tick(t)
     t += 130
+    ck("a reversal is held longer than a score", tick(t)[0] == [])
+    t += 200
     out, _ = tick(t)
     ck("an aired score that comes off the board is corrected",
        out == ["Correction: Chiefs 10, Bengals 7."], out)
-    espn.set(12, 7)                                   # two scores with no single play behind them
+    espn.set(12, 7)                                   # a score with no play behind it
     t += 60
     tick(t)
     t += 130
     out, _ = tick(t)
     ck("an unexplained score says 'score', not a guess", out == ["Chiefs score! Chiefs 12, Bengals 7."], out)
+    # a touchdown that stands two minutes before its try (booth review): one post, not two
+    espn.set(18, 7)
+    espn.play("KC", "TD", 19)
+    t += 60
+    tick(t)
+    t += 130
+    out, _ = tick(t)
+    ck("a touchdown that stands alone airs at 6", out == ["Chiefs touchdown! Chiefs 18, Bengals 7."], out)
+    espn.set(19, 7)
+    t += 60
+    tick(t)
+    t += 130
+    ck("its extra point is folded in, not a second touchdown", tick(t)[0] == [])
     espn.set(12, 14, state="post", status="STATUS_FINAL", completed=True)
     t += 60
     out, _ = tick(t)
     ck("the final goes out on a loss", out == ["Final: Chiefs 12, Bengals 14."], out)
+    ck("the score posts, in order", posts[1:-1] == [
+        "Chiefs touchdown! Chiefs 7, Bengals 0.", "Chiefs field goal! Chiefs 10, Bengals 7.",
+        "Chiefs touchdown! Chiefs 17, Bengals 7.", "Correction: Chiefs 10, Bengals 7.",
+        "Chiefs score! Chiefs 12, Bengals 7.", "Chiefs touchdown! Chiefs 18, Bengals 7."], posts)
     t += 60
     ck("and only once", tick(t)[0] == [])
     ck("no score post ever carried a Bengals score change alone",
@@ -227,6 +257,63 @@ def run():
     chiefs.step(CFG, st2, KICK + 3660, espn2, True, True, TZ)
     out, _ = chiefs.step(CFG, st2, KICK + 3800, espn2, True, True, TZ)
     ck("mid-game start: new points are", out == ["Chiefs touchdown! Chiefs 21, Bengals 3."], out)
+
+    # --- first look after the final (timer down, or state lost) ------------------------------
+    espn8 = ESPN()
+    espn8.set(20, 17, state="post", status="STATUS_FINAL", completed=True)
+    st8 = {}
+    ck("first look after the final: nothing", chiefs.step(CFG, st8, KICK + 4 * 3600, espn8, True, True, TZ)[0] == [])
+    ck("and it stays nothing", chiefs.step(CFG, st8, KICK + 4 * 3600 + 60, espn8, True, True, TZ)[0] == [])
+
+    # --- a postponed game gets no pre-game post -----------------------------------------------
+    class Postponed(ESPN):
+        def __call__(self, url):
+            d = ESPN.__call__(self, url)
+            if "/schedule" in url and "seasontype=2" in url:
+                d["events"][1] = event(state="post", status="STATUS_POSTPONED")
+            return d
+    ck("postponed: no pre-game", chiefs.step(CFG, {}, KICK - 7000, Postponed(), True, True, TZ)[0] == [])
+
+    # --- a failed postseason fetch keeps a playoff game ----------------------------------------
+    class Playoff(ESPN):
+        fail3 = False
+        def __call__(self, url):
+            if "/schedule" in url and "seasontype=3" in url:
+                if self.fail3:
+                    raise OSError("down")
+                return {"events": [event()]}
+            if "/schedule" in url:
+                return {"events": []}
+            return ESPN.__call__(self, url)
+    e9 = Playoff()
+    st9 = {}
+    chiefs.step(CFG, st9, KICK - 7000, e9, True, True, TZ)    # schedule from the postseason list
+    e9.fail3 = True
+    e9.set(0, 0)
+    chiefs.step(CFG, st9, KICK + 60, e9, True, True, TZ)
+    st9["schedule_ts"] = 0                                     # next run refreshes; type 3 fails
+    e9.set(3, 0)
+    chiefs.step(CFG, st9, KICK + 120, e9, True, True, TZ)
+    chiefs._prune(st9, KICK + 120)
+    e9.set(10, 0, state="post", status="STATUS_FINAL", completed=True)
+    out = chiefs.step(CFG, st9, KICK + 3 * 3600, e9, True, True, TZ)[0]
+    ck("playoff game survives a failed postseason fetch", out == ["Final: Chiefs 10, Bengals 0."], out)
+
+    # --- a corrupt state file ------------------------------------------------------------------
+    dd = tempfile.mkdtemp(prefix="evalchfbad-")
+    try:
+        bad = os.path.join(dd, "s.json")
+        json.dump({"games": {"x": 5, "y": {"pregame": True}}, "schedule": ["junk", {"id": "1"}],
+                   "live": 3}, open(bad, "w"))
+        stb_ = chiefs.load_state(bad)
+        ck("corrupt entries are dropped, not crashed on",
+           stb_ == {"games": {}, "schedule": []}, stb_)
+        try:
+            chiefs.step(CFG, stb_, KICK - 7000, ESPN(), True, True, TZ)
+        except Exception as ex:
+            ck("step after a repaired state", False, repr(ex))
+    finally:
+        shutil.rmtree(dd, ignore_errors=True)
 
     # --- postponed, and the runaway cap --------------------------------------------------------
     espn3 = ESPN()
@@ -282,12 +369,17 @@ def run():
     ck("answer: TBD time said as TBD", "time TBD" in (chiefs.answer({"schedule": [
         chiefs.parse_event(event(time_valid=False))]}, now, TZ) or ""))
     ck("answer: nothing known, nothing said", chiefs.answer({}, now, TZ) is None)
+    old_live = dict(live, ts=KICK + 5000)
+    a = chiefs.answer({"schedule": st6["schedule"] + [chiefs.parse_event(event(eid="9", kick=KICK + 8 * 86400))],
+                       "live": old_live}, KICK + 3 * 86400, TZ)
+    ck("answer: a days-old in-game snapshot does not mute replies", a and a.startswith("Next:"), a)
 
     for text, want in [("Go Chiefs!", "cheer"), ("lets go chiefs!!", "cheer"), ("chiefs game?", "ask"),
                        ("whats the chiefs score?", "ask"), ("when do the chiefs play next?", "ask"),
                        ("did the chiefs win?", "ask"), ("the chiefs looked rough", None),
                        ("chiefs fan here, whats the weather?", None), ("I hate the chiefs?", None),
-                       ("go royals", None), ("chiefs", None)]:
+                       ("go royals", None), ("chiefs", None),
+                       ("are you going to the chiefs game?", None), ("is anyone at the chiefs game?", None)]:
         got = chiefs.match_ask(text)
         ck(f"ask: {text!r}", got == want, got)
 
@@ -358,6 +450,22 @@ def run():
     return list(FAILS)
 
 
+def _buggy_refresh(st, now, get):
+    """The pre-review refresh: replace the schedule with whatever fetched."""
+    if isinstance(st.get("schedule_ts"), (int, float)) and 0 <= now - st["schedule_ts"] < chiefs.SCHED_TTL_S:
+        return False
+    games = {}
+    for t in (2, 3):
+        try:
+            for g in chiefs.parse_schedule(get(chiefs.SCHED_URL.format(t=t))):
+                games[g["id"]] = g
+        except Exception:
+            continue
+    st["schedule"] = sorted(games.values(), key=lambda g: g["kick"])
+    st["schedule_ts"] = now
+    return True
+
+
 MUTATIONS = {
     "no hold": lambda: setattr(chiefs, "HOLD_S", 0),
     "pre-game ignores the conversation": lambda: setattr(chiefs, "step", (
@@ -372,6 +480,11 @@ MUTATIONS = {
     "TBD kickoffs watched": lambda: setattr(chiefs, "current_game", lambda sched, now: next(
         (g for g in sched if g["kick"] - chiefs.PREGAME_FROM_S <= now <= g["kick"] + chiefs.GAME_SPAN_S), None)),
     "corrections dropped": lambda: setattr(chiefs, "correction_text", lambda *a: "Chiefs score! nope."),
+    "no try folding": lambda: setattr(chiefs, "TRY_WINDOW_S", -1),
+    "corrections trust the board": lambda: setattr(chiefs, "summary_max", lambda *a: 0),
+    "corrections not held longer": lambda: setattr(chiefs, "CORRECTION_HOLD_S", chiefs.HOLD_S),
+    "state not validated": lambda: setattr(chiefs, "_ok_rec", lambda r: True),
+    "a failed season type drops its games": lambda: setattr(chiefs, "refresh_schedule", _buggy_refresh),
 }
 
 if __name__ == "__main__":
@@ -381,7 +494,9 @@ if __name__ == "__main__":
     if "--self-test" in sys.argv:
         print("self-test -- each mutation must be CAUGHT:")
         keep = {n: getattr(chiefs, n) for n in ("HOLD_S", "step", "MAX_POSTS_PER_GAME", "LIVE_FRESH_S",
-                                                "_ASK", "score_kind", "current_game", "correction_text")}
+                                                "_ASK", "score_kind", "current_game", "correction_text",
+                                                "TRY_WINDOW_S", "summary_max", "CORRECTION_HOLD_S", "_ok_rec",
+                                                "refresh_schedule")}
         for name, mutate in MUTATIONS.items():
             mutate()
             caught = bool(run())

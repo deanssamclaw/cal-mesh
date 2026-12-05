@@ -354,7 +354,10 @@ def _friday_context(cfg, state, history, base, now):
     otd_today = (str(cfg.get("ON_THIS_DAY_ENABLED", "false")).lower() == "true"
                  and bool(_otd.load(os.path.join(base, "data", "on_this_day.json"))
                           .get(today.strftime("%m-%d"))))
-    return local, posted, bool(_hol.on(today)), otd_today
+    # A holiday stands the Friday post down only when the holiday post is armed to take its place.
+    hol_today = (str(cfg.get("HOLIDAY_ANNOUNCE_ENABLED", "false")).lower() == "true"
+                 and bool(_hol.on(today)))
+    return local, posted, hol_today, otd_today
 
 
 def _friday(cfg, state, history, heard, util, now, base, channel, send, stamp, state_path):
