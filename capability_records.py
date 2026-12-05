@@ -376,6 +376,71 @@ RECORDS = (
         "oracle_key": None,
     },
     {
+        "flag": "FRIDAY_ENABLED", "name": "Friday post", "kind": "doer",
+        "module": "presence.py", "model_runs": False,
+        "answers": "Friday morning, once: Happy Friday, mesh! and the weekend forecast from the "
+                   "National Weather Service. It is that day's presence post. Added 2026-12-04.",
+        "trigger": "The presence timer, on a Friday between 08:00 and 12:00 local.",
+        "who": "the whole channel",
+        "out_of_scope": [
+            {"limit": "Stands down on a holiday, on an on-this-day date, and once anything has "
+                      "gone out that day; never into a conversation or a busy channel.",
+             "where": "friday.py:plan_post"},
+            {"limit": "No forecast, no post.", "where": "presence.py:_friday"},
+        ],
+        "oracle_key": None,
+    },
+    {
+        "flag": "FRIDAY_REPLY_ENABLED", "name": "Friday wish", "kind": "doer",
+        "module": "friday.py", "model_runs": False,
+        "answers": "Happy Friday or TGIF, on a Friday, gets the wish back with the weekend "
+                   "forecast. Added 2026-12-04.",
+        "trigger": "A broadcast of fifteen words or fewer that is wholly a Friday wish, on a "
+                   "Friday, and asks nothing.",
+        "who": "anyone",
+        "out_of_scope": [
+            {"limit": "Any word outside greeting vocabulary means it is not a wish.",
+             "where": "friday.py:match_wish"},
+            {"limit": "Once per sender per day, a daily cap, broadcasts only, never inside another "
+                      "station's exchange; no forecast, no reply.", "where": "responder.py:plan_friday"},
+        ],
+        "oracle_key": None,
+    },
+    {
+        "flag": "CHIEFS_ENABLED", "name": "Chiefs game posts", "kind": "doer",
+        "module": "chiefs.py", "model_runs": False,
+        "answers": "Kansas City Chiefs games, regular season and playoffs: one pre-game post, one "
+                   "post each time the Chiefs score, and the final score, win or lose. Added "
+                   "2026-12-04.",
+        "trigger": "A one-minute timer that follows the schedule from ESPN's public API.",
+        "who": "the whole channel",
+        "out_of_scope": [
+            {"limit": "Never the opponent's scores and no play-by-play; a Chiefs score is held "
+                      "until it stands for two minutes, and a reversed one is corrected.",
+             "where": "chiefs.py:step"},
+            {"limit": "Fetches from site.api.espn.com only, over https, no redirects.",
+             "where": "chiefs.py:get_json"},
+        ],
+        "oracle_key": None,
+    },
+    {
+        "flag": "CHIEFS_REPLY_ENABLED", "name": "Chiefs question", "kind": "doer",
+        "module": "chiefs.py", "model_runs": False,
+        "answers": "chiefs game? or Go Chiefs gets the live score, the last result or the next "
+                   "game. Added 2026-12-04.",
+        "trigger": "A broadcast of twelve words or fewer that names the Chiefs and is wholly a "
+                   "cheer, or a question in game vocabulary.",
+        "who": "anyone",
+        "out_of_scope": [
+            {"limit": "Any other word means it is not an ask.", "where": "chiefs.py:match_ask"},
+            {"limit": "During a game a cheer gets nothing; a stale live score is never quoted.",
+             "where": "chiefs.py:answer"},
+            {"limit": "Once per sender per half hour, a daily cap, broadcasts only.",
+             "where": "responder.py:plan_chiefs"},
+        ],
+        "oracle_key": None,
+    },
+    {
         "flag": "SIGREPORT_TEST_EXCHANGE_ENABLED", "name": "test exchange report", "kind": "doer",
         "module": "sigreport.py", "model_runs": False,
         "answers": "The same signal report, for a report inside somebody's test (Received in "

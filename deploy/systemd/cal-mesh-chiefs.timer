@@ -1,0 +1,10 @@
+[Unit]
+Description=cal-mesh Chiefs game schedule
+
+[Timer]
+OnUnitActiveSec=1min
+OnBootSec=3min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

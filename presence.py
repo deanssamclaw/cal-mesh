@@ -240,7 +240,7 @@ def _state_for_write(state):
     REPAIRED to well-formed values rather than carried forward broken (review 2026-11-26: a
     malformed "holidays" value preserved forever silenced the holiday announcement for good)."""
     rec = dict(state) if isinstance(state, dict) else {}
-    for k in ("holidays", "onthisday"):
+    for k in ("holidays", "onthisday", "friday"):
         v = rec.get(k, [])
         rec[k] = v if isinstance(v, list) and all(isinstance(x, str) for x in v) else []
     rec["onthisday_used"] = _otd_used(rec)
@@ -336,6 +336,71 @@ def _on_this_day(cfg, state, history, heard, util, now, base, channel, send, sta
         json.dump({"text": text, "dest": "^all", "channel": channel, "source": "onthisday"}, f)
     os.replace(tmp, os.path.join(outbox, name))
     print(f"{stamp} presence: posted on-this-day {text!r}")
+    return True
+
+
+def _friday_context(cfg, state, history, base, now):
+    """(local now, posted_today, holiday_today, otd_today) for friday.py; posted_today is None
+    when the record is unreadable."""
+    import ontheday as _otd
+    import usholidays as _hol
+    local = _holiday_local(cfg, now)
+    if local is None:
+        return None, None, False, False
+    today = local.date()
+    posted = None
+    if history is not None:
+        posted = any(_local_date(cfg, h["ts"]) == today for h in history)
+    otd_today = (str(cfg.get("ON_THIS_DAY_ENABLED", "false")).lower() == "true"
+                 and bool(_otd.load(os.path.join(base, "data", "on_this_day.json"))
+                          .get(today.strftime("%m-%d"))))
+    # A holiday stands the Friday post down only when the holiday post is armed to take its place.
+    hol_today = (str(cfg.get("HOLIDAY_ANNOUNCE_ENABLED", "false")).lower() == "true"
+                 and bool(_hol.on(today)))
+    return local, posted, hol_today, otd_today
+
+
+def _friday(cfg, state, history, heard, util, now, base, channel, send, stamp, state_path):
+    """Friday morning: "Happy Friday, mesh! Weekend: Sat 60F mostly cloudy, Sun 54F light rain."
+    (friday.py). Stands down on a holiday or an on-this-day date and once anything has gone out
+    today; it IS that day's presence post. Outbox source "friday"."""
+    import friday as _fri
+    local, posted_today, hol_today, otd_today = _friday_context(cfg, state, history, base, now)
+    if local is None:
+        return False
+    ok, reason = _fri.plan_post(
+        cfg, local.date(), local.hour, posted_today, "unknown" if heard is UNKNOWN else heard,
+        util, now, _num(cfg, "PRESENCE_QUIET_S"), _num(cfg, "PRESENCE_MAX_CH_UTIL"),
+        last_send_ts=_last_tx(base, history or []), holiday_today=hol_today, otd_today=otd_today)
+    if not ok:
+        if reason not in ("not_friday", "friday_disabled", "already_posted_today", "holiday_today",
+                          "on_this_day_today", "outside_morning"):
+            print(f"{stamp} presence: friday {reason}")
+        return False
+    wx = _fri.weekend(cfg, cache_path=os.path.join(base, "friday-forecast.json"))
+    open_ = _fri.opener(state.get("friday_last") if isinstance(state, dict) else None)
+    text = _fri.post_text(open_, wx)
+    if not text:
+        print(f"{stamp} presence: friday no_forecast; not posted")
+        return False
+    if not send:
+        print(f"{stamp} presence: would post friday {text!r}; dry run")
+        return True
+    rec = _state_for_write(state)
+    rec.update({"sends": (history + [{"ts": now, "key": "FRIDAY"}])[-50:],
+                "friday": sorted(set(rec["friday"]) | {local.date().isoformat()})[-20:],
+                "friday_last": open_})
+    with open(state_path + ".tmp", "w") as f:
+        json.dump(rec, f)
+    os.replace(state_path + ".tmp", state_path)
+    outbox = os.path.join(base, "outbox")
+    os.makedirs(outbox, exist_ok=True)
+    name = f"friday.{int(now * 1000)}.{os.getpid()}.{random.randrange(10 ** 6)}"
+    tmp = os.path.join(outbox, "." + name)
+    with open(tmp, "w") as f:
+        json.dump({"text": text, "dest": "^all", "channel": channel, "source": "friday"}, f)
+    os.replace(tmp, os.path.join(outbox, name))
+    print(f"{stamp} presence: posted friday {text!r}")
     return True
 
 
@@ -450,11 +515,26 @@ def _run(argv, base, now, cfg, state_path):
         local = _holiday_local(cfg, now)
         otd_held = bool(local and local.hour < _otd.WINDOW[1]
                         and _otd.pending(cfg, local.date(), _posted(state, history),
-                                         holiday_today=bool(_hol.on(local.date()))))
+                                         holiday_today=bool(_hol.on(local.date())),
+                                         entries=_otd.load(os.path.join(base, "data",
+                                                                        "on_this_day.json"))))
     except Exception:
         otd_held = False
     if otd_held:
         print(f"{stamp} presence: on-this-day post pending; the ordinary greeting waits")
+        return 0
+    if _friday(cfg, state, history, heard, util, now, base, channel, "--send" in argv,
+               stamp, state_path):
+        return 0
+    try:
+        import friday as _fri
+        local, posted_today, hol_today, otd_today = _friday_context(cfg, state, history, base, now)
+        fri_held = bool(local and _fri.pending(cfg, local.date(), local.hour, posted_today,
+                                               hol_today, otd_today))
+    except Exception:
+        fri_held = False
+    if fri_held:
+        print(f"{stamp} presence: friday post pending; the ordinary greeting waits")
         return 0
     got, reason = plan(cfg, history, heard, util, now=now)
     if not got:

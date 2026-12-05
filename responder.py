@@ -205,6 +205,16 @@ DEFAULTS = {
     "HOLIDAY_REPLY_ENABLED": "false",
     "HOLIDAY_MAX_PER_DAY": "8",
     "HOLIDAY_TZ": "America/Chicago",
+    # "Happy Friday" on a Friday gets the wish back with the weekend forecast (friday.py,
+    # 2026-12-04). Off by default. One per sender per day, this many per day in total.
+    "FRIDAY_REPLY_ENABLED": "false",
+    "FRIDAY_MAX_PER_DAY": "8",
+    # "chiefs game?" / "go chiefs" gets the live score, the last result or the next game, read
+    # from chiefs-state.json (chiefs.py, 2026-12-04). Off by default. One per sender per
+    # CHIEFS_SENDER_GAP_S, this many per day in total.
+    "CHIEFS_REPLY_ENABLED": "false",
+    "CHIEFS_MAX_PER_DAY": "12",
+    "CHIEFS_SENDER_GAP_S": "1800",
     # --- P1 content unlock on an authenticated DM (channel-trust-and-agency.md §4). ---
     # CONTENT only: longer, context-aware replies to Dean. Tools stay locked exactly as on the
     # public channel — P2 never rides on mesh auth alone. Forge-tolerant by construction: the
@@ -1645,6 +1655,145 @@ def plan_holiday(cfg, st, rec, ours, ts=None, own_ids=None, draw=None):
     return True, "holiday", dest, ch, text, gates, {"holiday": key, "day": day}
 
 
+def _wish_gates(cfg, rec, ours, own_ids, flag, gates, no):
+    """The gates every scheduled-topic reply shares with plan_holiday: master switch, own flag,
+    not self, not a reaction, broadcast, not inside another station's exchange. None = passed."""
+    def mark(name, ok):
+        gates.append({"gate": name, "pass": bool(ok)})
+        return ok
+    if not mark("responder_enabled", str(cfg.get("RESPONDER_ENABLED", "false")).lower() == "true"):
+        return no("disabled")
+    if not mark(flag.lower(), str(cfg.get(flag, "false")).lower() == "true"):
+        return no(flag.lower().replace("_enabled", "_disabled"))
+    if not mark("not_self", rec.get("from") != ours):
+        return no("self")
+    if not mark("not_a_reaction", rec.get("reaction") in (None, False)):
+        return no("is_reaction")
+    if not mark("broadcast", rec.get("to") in ("^all", None)):
+        return no("not_broadcast")
+    rt = rec.get("reply_to")
+    if rt and not mark("reply_not_to_other_station", own_ids is not None and rt in own_ids):
+        return no("reply_to_other_station")
+    return None
+
+
+def plan_friday(cfg, st, rec, ours, ts=None, own_ids=None, weekend=None):
+    """"Happy Friday" on a Friday gets the wish back with the weekend forecast (2026-12-04).
+    Same contract as plan_holiday. `weekend` (friday.weekend, injectable) is the only side
+    effect: a cached NWS fetch. No forecast, no reply."""
+    import friday as _fri
+    ts = time.time() if ts is None else ts
+    ch = rec.get("channel", 0)
+    sender = rec.get("from")
+    gates = []
+
+    def mark(name, ok):
+        gates.append({"gate": name, "pass": bool(ok)})
+        return ok
+
+    def no(reason):
+        return False, reason, None, ch, None, gates, None
+
+    r = _wish_gates(cfg, rec, ours, own_ids, "FRIDAY_REPLY_ENABLED", gates, no)
+    if r:
+        return r
+    today = _holiday_today(cfg, ts)
+    if not mark("timezone", today is not None):
+        return no("friday_bad_timezone")
+    open_ = _fri.match_wish(rec.get("text", ""), today)
+    if not mark("friday_wish", open_ is not None):
+        return no("not_a_friday_wish")
+    day = today.isoformat()
+    if not mark("sender_once_a_day", (st.get("friday_per_sender") or {}).get(sender) != day):
+        return no("friday_sender_today")
+    used = (st.get("friday_day") or {}).get(day, 0)
+    if not mark("daily_budget", used < _int_cfg(cfg, "FRIDAY_MAX_PER_DAY", DEFAULTS["FRIDAY_MAX_PER_DAY"])):
+        return no("friday_budget_spent")
+    busy, util, why = channel_busy(cfg, ts=ts)
+    if not mark("channel_quiet", not busy):
+        return no("friday_channel_" + why)
+    try:
+        wx = (weekend or _fri.weekend)(cfg)
+    except Exception:
+        wx = None
+    text = _fri.reply_text(open_, wx)
+    if not mark("has_forecast", text is not None):
+        return no("friday_no_forecast")
+    return True, "friday", "^all", ch, text, gates, {"day": day}
+
+
+def commit_friday(st, sender, day):
+    st.setdefault("friday_per_sender", {})[sender] = day
+    d = st.setdefault("friday_day", {})
+    d[day] = d.get(day, 0) + 1
+    for k in [k for k in d if k < day]:
+        del d[k]
+    fp = st["friday_per_sender"]
+    for s_ in [s_ for s_, v in fp.items() if v < day]:
+        del fp[s_]
+
+
+def plan_chiefs(cfg, st, rec, ours, ts=None, own_ids=None, state=None):
+    """"chiefs game?" / "go chiefs" gets the live score, the last result or the next game
+    (2026-12-04), from chiefs-state.json -- never a fetch. Same contract as plan_holiday. In a
+    game a cheer is silent: the score posts already say it."""
+    import chiefs as _chf
+    ts = time.time() if ts is None else ts
+    ch = rec.get("channel", 0)
+    sender = rec.get("from")
+    gates = []
+
+    def mark(name, ok):
+        gates.append({"gate": name, "pass": bool(ok)})
+        return ok
+
+    def no(reason):
+        return False, reason, None, ch, None, gates, None
+
+    r = _wish_gates(cfg, rec, ours, own_ids, "CHIEFS_REPLY_ENABLED", gates, no)
+    if r:
+        return r
+    kind = _chf.match_ask(rec.get("text", ""))
+    if not mark("chiefs_ask", kind is not None):
+        return no("not_a_chiefs_ask")
+    today = _holiday_today(cfg, ts)
+    if not mark("timezone", today is not None):
+        return no("chiefs_bad_timezone")
+    day = today.isoformat()
+    last = (st.get("chiefs_per_sender") or {}).get(sender)
+    gap = _int_cfg(cfg, "CHIEFS_SENDER_GAP_S", DEFAULTS["CHIEFS_SENDER_GAP_S"])
+    if not mark("sender_gap", not (isinstance(last, (int, float)) and 0 <= ts - last < gap)):
+        return no("chiefs_sender_recent")
+    used = (st.get("chiefs_day") or {}).get(day, 0)
+    if not mark("daily_budget", used < _int_cfg(cfg, "CHIEFS_MAX_PER_DAY", DEFAULTS["CHIEFS_MAX_PER_DAY"])):
+        return no("chiefs_budget_spent")
+    busy, util, why = channel_busy(cfg, ts=ts)
+    if not mark("channel_quiet", not busy):
+        return no("chiefs_channel_" + why)
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo(str(cfg.get("HOLIDAY_TZ", DEFAULTS["HOLIDAY_TZ"])))
+        stt = state if state is not None else _chf.load_state(os.path.join(BASE, "chiefs-state.json"))
+        text = _chf.answer(stt, ts, tz, cheer=(kind == "cheer"))
+    except Exception:
+        text = None
+    if not mark("has_answer", text is not None):
+        return no("chiefs_nothing_to_say")
+    return True, "chiefs", "^all", ch, text, gates, {"day": day, "kind": kind}
+
+
+def commit_chiefs(st, sender, day, ts=None):
+    ts = time.time() if ts is None else ts
+    st.setdefault("chiefs_per_sender", {})[sender] = ts
+    d = st.setdefault("chiefs_day", {})
+    d[day] = d.get(day, 0) + 1
+    for k in [k for k in d if k < day]:
+        del d[k]
+    cp = st["chiefs_per_sender"]
+    for s_ in [s_ for s_, v in cp.items() if not isinstance(v, (int, float)) or ts - v > 86400]:
+        del cp[s_]
+
+
 def commit_holiday(st, sender, day):
     """Spend the budget. Separate from plan_holiday so a send that fails costs nothing."""
     st.setdefault("holiday_per_sender", {})[sender] = day
@@ -1982,6 +2131,33 @@ def main():
                             record_decision(d)
                             st["inbox_offset"] = new_off
                             save_state(st)
+                            continue
+                        # FRIDAY WISH and CHIEFS ASK (2026-12-04). Same place and contract as
+                        # the holiday wish: fixed answers ahead of both ladders.
+                        f_done = False
+                        for cap, planner, committer in (
+                                ("friday", plan_friday,
+                                 lambda m: commit_friday(st, rec.get("from"), m["day"])),
+                                ("chiefs", plan_chiefs,
+                                 lambda m: commit_chiefs(st, rec.get("from"), m["day"]))):
+                            x_ok, x_reason, x_dest, x_ch, x_text, x_gates, x_meta = planner(
+                                cfg, st, rec, ours, own_ids=own_packet_ids())
+                            if len(x_gates) > 1 and x_gates[1]["pass"]:
+                                d[cap + "_gates"] = x_gates
+                            if x_ok:
+                                enqueue(x_text, x_dest, x_ch)
+                                committer(x_meta)
+                                save_state(st)
+                                d.update({"matched": True, "reason": x_reason, "reply": x_text,
+                                          "dest": x_dest, "capability": cap,
+                                          "prompt_kind": "fixed", "gen_status": "fixed_" + cap})
+                                log(f"{cap.upper()} {rec.get('from')} -> {x_dest}: {x_text!r}")
+                                record_decision(d)
+                                st["inbox_offset"] = new_off
+                                save_state(st)
+                                f_done = True
+                                break
+                        if f_done:
                             continue
                         if should:
                             # P1: does this DM clear the authenticated-sender bar? Content only —

@@ -36,7 +36,7 @@ python3 -m venv ~/cal-mesh/.venv && ~/cal-mesh/.venv/bin/pip install -r ~/cal-me
 mkdir -p ~/.config/systemd/user && cp ~/cal-mesh/deploy/systemd/* ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now cal-mesh-bridge cal-mesh-responder cal-mesh-dashboard
-systemctl --user enable --now cal-mesh-learn.timer cal-mesh-drafts.timer cal-mesh-tracer.timer cal-mesh-presence.timer
+systemctl --user enable --now cal-mesh-learn.timer cal-mesh-drafts.timer cal-mesh-tracer.timer cal-mesh-presence.timer cal-mesh-chiefs.timer
 loginctl enable-linger "$USER"      # keep running without a login session
 ```
 
