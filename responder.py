@@ -215,6 +215,10 @@ DEFAULTS = {
     "CHIEFS_REPLY_ENABLED": "false",
     "CHIEFS_MAX_PER_DAY": "12",
     "CHIEFS_SENDER_GAP_S": "1800",
+    # A thank-you said to Cal (names Cal, or replies to Cal's own packet) gets a fixed line back
+    # (thanks.py, 2026-12-10). Off by default. Once per sender per day, this many per day in total.
+    "THANKS_REPLY_ENABLED": "false",
+    "THANKS_MAX_PER_DAY": "6",
     # --- P1 content unlock on an authenticated DM (channel-trust-and-agency.md §4). ---
     # CONTENT only: longer, context-aware replies to Dean. Tools stay locked exactly as on the
     # public channel — P2 never rides on mesh auth alone. Forge-tolerant by construction: the
@@ -1794,6 +1798,78 @@ def commit_chiefs(st, sender, day, ts=None):
         del cp[s_]
 
 
+def plan_thanks(cfg, st, rec, ours, ts=None, own_ids=None):
+    """A thank-you said to Cal gets a fixed line back (thanks.py, 2026-12-10). Same contract as
+    plan_holiday. "Said to Cal" is the firmware's reply_to against Cal's sent ids, or the text
+    naming Cal; a broadcast thanks with neither belongs to someone else. The sender's name is
+    never said: a short name is attacker-chosen text (review 2026-12-10)."""
+    import thanks as _thx
+    ts = time.time() if ts is None else ts
+    ch = rec.get("channel", 0)
+    sender = rec.get("from")
+    gates = []
+
+    def mark(name, ok):
+        gates.append({"gate": name, "pass": bool(ok)})
+        return ok
+
+    def no(reason):
+        return False, reason, None, ch, None, gates, None
+
+    r = _wish_gates(cfg, rec, ours, own_ids, "THANKS_REPLY_ENABLED", gates, no)
+    if r:
+        return r
+    # A packet id is an int; True == 1 and 111.0 == 111 in Python, so anything else is not a
+    # reply to Cal however it compares (review 2026-12-10).
+    rt = rec.get("reply_to")
+    to_cal = (isinstance(rt, int) and not isinstance(rt, bool) and rt != 0
+              and own_ids is not None and rt in own_ids)
+    kind = _thx.match(rec.get("text", ""), reply_to_cal=to_cal)
+    if not mark("thanks_to_cal", kind is not None):
+        return no("not_thanks_to_cal")
+    today = _holiday_today(cfg, ts)
+    if not mark("timezone", today is not None):
+        return no("thanks_bad_timezone")
+    day = today.isoformat()
+    # State is read defensively: a corrupt state file must refuse, never raise. A count that is
+    # not a plain non-negative int reads as the cap spent (fail closed).
+    per = st.get("thanks_per_sender")
+    per = per if isinstance(per, dict) else {}
+    if not mark("sender_once_a_day", per.get(sender) != day):
+        return no("thanks_sender_today")
+    dd = st.get("thanks_day")
+    used = (dd if isinstance(dd, dict) else {}).get(day, 0)
+    cap = _int_cfg(cfg, "THANKS_MAX_PER_DAY", DEFAULTS["THANKS_MAX_PER_DAY"])
+    ok_used = isinstance(used, int) and not isinstance(used, bool) and used >= 0
+    if not mark("daily_budget", ok_used and used < cap):
+        return no("thanks_budget_spent")
+    busy, util, why = channel_busy(cfg, ts=ts)
+    if not mark("channel_quiet", not busy):
+        return no("thanks_channel_" + why)
+    text = _thx.reply_text(kind, st.get("thanks_turn", 0))
+    if not mark("has_line", text is not None):
+        return no("thanks_no_line")
+    return True, "thanks", "^all", ch, text, gates, {"day": day, "kind": kind}
+
+
+def commit_thanks(st, sender, day):
+    """Spend the budget and advance the rotation. Separate so a send that fails costs nothing.
+
+    NEVER RAISES on corrupt state: this runs AFTER the reply is enqueued, so an exception here
+    would leave an on-air reply with no decision record and a budget half-spent (review
+    2026-12-10). Anything malformed is repaired to the shape this writes."""
+    tp = st.get("thanks_per_sender")
+    tp = {k: v for k, v in tp.items() if isinstance(v, str) and v >= day} if isinstance(tp, dict) else {}
+    tp[sender] = day
+    st["thanks_per_sender"] = tp
+    d = st.get("thanks_day")
+    n = d.get(day) if isinstance(d, dict) else None
+    n = n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else 0
+    st["thanks_day"] = {day: n + 1}
+    t = st.get("thanks_turn", 0)
+    st["thanks_turn"] = (t if isinstance(t, int) and not isinstance(t, bool) and t >= 0 else 0) + 1
+
+
 def commit_holiday(st, sender, day):
     """Spend the budget. Separate from plan_holiday so a send that fails costs nothing."""
     st.setdefault("holiday_per_sender", {})[sender] = day
@@ -2033,6 +2109,23 @@ def read_new(st):
             yield None, pos           # skip malformed but advance past it
 
 
+def commit_reply(committer, st, rec, meta):
+    """Spend a REPLY_TABLE row's budget, exactly as main() does after the send. Its own function
+    so the call itself is tested: a wrong call here raises AFTER the reply is on air, the
+    per-record except swallows it, and the budget is never spent (review 2026-12-10)."""
+    committer(st, rec.get("from"), meta["day"])
+
+
+# The fixed-answer replies that run after sigreport and the holiday wish, in order, ahead of
+# both ladders. A module-level table rather than a literal inside main() so the wiring itself is
+# testable (eval_thanks: removing or reordering an entry used to change no suite's result).
+REPLY_TABLE = (
+    ("friday", plan_friday, commit_friday),
+    ("chiefs", plan_chiefs, commit_chiefs),
+    ("thanks", plan_thanks, commit_thanks),       # 2026-12-10: a thank-you said to Cal
+)
+
+
 def main():
     os.makedirs(OUTBOX, exist_ok=True)
 
@@ -2135,18 +2228,14 @@ def main():
                         # FRIDAY WISH and CHIEFS ASK (2026-12-04). Same place and contract as
                         # the holiday wish: fixed answers ahead of both ladders.
                         f_done = False
-                        for cap, planner, committer in (
-                                ("friday", plan_friday,
-                                 lambda m: commit_friday(st, rec.get("from"), m["day"])),
-                                ("chiefs", plan_chiefs,
-                                 lambda m: commit_chiefs(st, rec.get("from"), m["day"]))):
+                        for cap, planner, committer in REPLY_TABLE:
                             x_ok, x_reason, x_dest, x_ch, x_text, x_gates, x_meta = planner(
                                 cfg, st, rec, ours, own_ids=own_packet_ids())
                             if len(x_gates) > 1 and x_gates[1]["pass"]:
                                 d[cap + "_gates"] = x_gates
                             if x_ok:
                                 enqueue(x_text, x_dest, x_ch)
-                                committer(x_meta)
+                                commit_reply(committer, st, rec, x_meta)
                                 save_state(st)
                                 d.update({"matched": True, "reason": x_reason, "reply": x_text,
                                           "dest": x_dest, "capability": cap,
