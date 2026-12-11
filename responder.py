@@ -215,6 +215,10 @@ DEFAULTS = {
     "CHIEFS_REPLY_ENABLED": "false",
     "CHIEFS_MAX_PER_DAY": "12",
     "CHIEFS_SENDER_GAP_S": "1800",
+    # A thank-you said to Cal (names Cal, or replies to Cal's own packet) gets a fixed line back
+    # (thanks.py, 2026-12-10). Off by default. Once per sender per day, this many per day in total.
+    "THANKS_REPLY_ENABLED": "false",
+    "THANKS_MAX_PER_DAY": "6",
     # --- P1 content unlock on an authenticated DM (channel-trust-and-agency.md §4). ---
     # CONTENT only: longer, context-aware replies to Dean. Tools stay locked exactly as on the
     # public channel — P2 never rides on mesh auth alone. Forge-tolerant by construction: the
@@ -1368,6 +1372,37 @@ def resolve_relay(relay_byte):
     return sigreport.clean_name(hits[0])
 
 
+_SHORT_CACHE = {"mtime": None, "by_id": {}}
+
+
+def sender_short(node_id, path=None):
+    """A sender's short name from the bridge's nodes.json, or None. Only a name that passes
+    sigreport.clean_name (rejects, never repairs) is returned, because it goes on air. Every
+    failure is quiet: the name decorates a reply and must never stop one."""
+    if not isinstance(node_id, str):
+        return None
+    p = path or NODES
+    try:
+        m = os.path.getmtime(p)
+    except OSError:
+        return None
+    if path is not None or _SHORT_CACHE["mtime"] != m:
+        by_id = {}
+        try:
+            with open(p) as f:
+                data = json.load(f)
+            for n in (data.get("nodes") or []):
+                nid = (n or {}).get("id")
+                if isinstance(nid, str):
+                    by_id[nid] = n.get("short")
+        except Exception:                                      # noqa: BLE001
+            return None
+        if path is not None:
+            return sigreport.clean_name(by_id.get(node_id))
+        _SHORT_CACHE.update({"mtime": m, "by_id": by_id})
+    return sigreport.clean_name(_SHORT_CACHE["by_id"].get(node_id))
+
+
 def own_packet_ids(path=None):
     """Packet ids of everything Cal has transmitted, from the bridge's sent log. None when the
     log cannot be read -- unknown, not empty, so the reply gate below fails closed."""
@@ -1794,6 +1829,68 @@ def commit_chiefs(st, sender, day, ts=None):
         del cp[s_]
 
 
+def plan_thanks(cfg, st, rec, ours, ts=None, own_ids=None, name_of=None):
+    """A thank-you said to Cal gets a fixed line back (thanks.py, 2026-12-10). Same contract as
+    plan_holiday. "Said to Cal" is the firmware's reply_to against Cal's sent ids, or the text
+    naming Cal; a broadcast thanks with neither belongs to someone else. `name_of` (default
+    sender_short) is injectable; no name, the anonymous line."""
+    import thanks as _thx
+    ts = time.time() if ts is None else ts
+    ch = rec.get("channel", 0)
+    sender = rec.get("from")
+    gates = []
+
+    def mark(name, ok):
+        gates.append({"gate": name, "pass": bool(ok)})
+        return ok
+
+    def no(reason):
+        return False, reason, None, ch, None, gates, None
+
+    r = _wish_gates(cfg, rec, ours, own_ids, "THANKS_REPLY_ENABLED", gates, no)
+    if r:
+        return r
+    rt = rec.get("reply_to")
+    to_cal = bool(rt) and own_ids is not None and rt in own_ids
+    kind = _thx.match(rec.get("text", ""), reply_to_cal=to_cal)
+    if not mark("thanks_to_cal", kind is not None):
+        return no("not_thanks_to_cal")
+    today = _holiday_today(cfg, ts)
+    if not mark("timezone", today is not None):
+        return no("thanks_bad_timezone")
+    day = today.isoformat()
+    if not mark("sender_once_a_day", (st.get("thanks_per_sender") or {}).get(sender) != day):
+        return no("thanks_sender_today")
+    used = (st.get("thanks_day") or {}).get(day, 0)
+    if not mark("daily_budget", used < _int_cfg(cfg, "THANKS_MAX_PER_DAY", DEFAULTS["THANKS_MAX_PER_DAY"])):
+        return no("thanks_budget_spent")
+    busy, util, why = channel_busy(cfg, ts=ts)
+    if not mark("channel_quiet", not busy):
+        return no("thanks_channel_" + why)
+    try:
+        name = (name_of or sender_short)(sender)
+    except Exception:                                          # noqa: BLE001
+        name = None
+    text = _thx.reply_text(kind, name, st.get("thanks_turn", 0))
+    if not mark("has_line", text is not None):
+        return no("thanks_no_line")
+    return True, "thanks", "^all", ch, text, gates, {"day": day, "kind": kind}
+
+
+def commit_thanks(st, sender, day):
+    """Spend the budget and advance the rotation. Separate so a send that fails costs nothing."""
+    st.setdefault("thanks_per_sender", {})[sender] = day
+    d = st.setdefault("thanks_day", {})
+    d[day] = d.get(day, 0) + 1
+    for k in [k for k in d if k < day]:
+        del d[k]
+    tp = st["thanks_per_sender"]
+    for s_ in [s_ for s_, v in tp.items() if v < day]:
+        del tp[s_]
+    t = st.get("thanks_turn", 0)
+    st["thanks_turn"] = (t if isinstance(t, int) and not isinstance(t, bool) and t >= 0 else 0) + 1
+
+
 def commit_holiday(st, sender, day):
     """Spend the budget. Separate from plan_holiday so a send that fails costs nothing."""
     st.setdefault("holiday_per_sender", {})[sender] = day
@@ -2139,7 +2236,10 @@ def main():
                                 ("friday", plan_friday,
                                  lambda m: commit_friday(st, rec.get("from"), m["day"])),
                                 ("chiefs", plan_chiefs,
-                                 lambda m: commit_chiefs(st, rec.get("from"), m["day"]))):
+                                 lambda m: commit_chiefs(st, rec.get("from"), m["day"])),
+                                # THANKS (2026-12-10): a thank-you said to Cal.
+                                ("thanks", plan_thanks,
+                                 lambda m: commit_thanks(st, rec.get("from"), m["day"]))):
                             x_ok, x_reason, x_dest, x_ch, x_text, x_gates, x_meta = planner(
                                 cfg, st, rec, ours, own_ids=own_packet_ids())
                             if len(x_gates) > 1 and x_gates[1]["pass"]:

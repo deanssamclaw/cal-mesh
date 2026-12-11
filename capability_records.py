@@ -57,6 +57,7 @@ _BUDGET_LABEL = {
     "S1_BACKEND": "scorer asked first (local = the operator's own hardware)",
     "S1_FALLBACK": "backup when that scorer cannot answer (typesafe = Jev, public messages only)",
     "S1_MIN_CONF": "confidence needed before it acts",
+    "THANKS_MAX_PER_DAY": "thank-you replies per day, all senders",
 }
 
 
@@ -407,6 +408,24 @@ RECORDS = (
         "oracle_key": None,
     },
     {
+        "flag": "THANKS_REPLY_ENABLED", "name": "thank-you reply", "kind": "doer",
+        "module": "thanks.py", "model_runs": False,
+        "answers": "A thank-you said to Cal gets a fixed line back: you're welcome for thanks "
+                   "after something Cal said, appreciation for thanks that names Cal. Added "
+                   "2026-12-10.",
+        "trigger": "A broadcast of twenty-five words or fewer with a thank-you word that names Cal "
+                   "or replies to one of Cal's own messages, and asks nothing.",
+        "who": "anyone",
+        "out_of_scope": [
+            {"limit": "A question, or any word like but, not, no or wrong, means it is not a plain "
+                      "thank-you, and it gets nothing.", "where": "thanks.py:match"},
+            {"limit": "Never a thanks meant for another station; once per sender per day, a daily "
+                      "cap, broadcasts only, never into a busy channel.",
+             "where": "responder.py:plan_thanks"},
+        ],
+        "oracle_key": None,
+    },
+    {
         "flag": "CHIEFS_ENABLED", "name": "Chiefs game posts", "kind": "doer",
         "module": "chiefs.py", "model_runs": False,
         "answers": "Kansas City Chiefs games, regular season and playoffs: one pre-game post, one "
@@ -713,7 +732,8 @@ def build_records(cfg=None, triage=None, defaults=None):
         pre = {"calc": (), "greeting ack": ("GREET_",), "sigreport": ("SIGREPORT_",),
                "traceroute": ("TRACEROUTE_",), "tracer": ("TRACER_",),
                "clarify follow-up": ("CLARIFY_",), "DM length budget": ("DM_LOCKED_",),
-               "second-opinion routing": ("S1_",)}.get(rec["name"], ())
+               "second-opinion routing": ("S1_",),
+               "thank-you reply": ("THANKS_",)}.get(rec["name"], ())
         for key, label in _BUDGET_LABEL.items():
             if not any(key.startswith(p) for p in pre):
                 continue

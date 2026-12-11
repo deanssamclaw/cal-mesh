@@ -265,3 +265,7 @@ CHIEFS_ENABLED=false
 CHIEFS_REPLY_ENABLED=false
 CHIEFS_MAX_PER_DAY=12
 CHIEFS_SENDER_GAP_S=1800
+# THANKS (thanks.py): a thank-you said to Cal -- it names Cal, or replies to one of Cal's own
+# messages -- gets a fixed five-to-seven-word line back. Once per sender per day.
+THANKS_REPLY_ENABLED=false
+THANKS_MAX_PER_DAY=6
