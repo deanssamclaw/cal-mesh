@@ -2109,6 +2109,13 @@ def read_new(st):
             yield None, pos           # skip malformed but advance past it
 
 
+def commit_reply(committer, st, rec, meta):
+    """Spend a REPLY_TABLE row's budget, exactly as main() does after the send. Its own function
+    so the call itself is tested: a wrong call here raises AFTER the reply is on air, the
+    per-record except swallows it, and the budget is never spent (review 2026-12-10)."""
+    committer(st, rec.get("from"), meta["day"])
+
+
 # The fixed-answer replies that run after sigreport and the holiday wish, in order, ahead of
 # both ladders. A module-level table rather than a literal inside main() so the wiring itself is
 # testable (eval_thanks: removing or reordering an entry used to change no suite's result).
@@ -2228,7 +2235,7 @@ def main():
                                 d[cap + "_gates"] = x_gates
                             if x_ok:
                                 enqueue(x_text, x_dest, x_ch)
-                                committer(st, rec.get("from"), x_meta["day"])
+                                commit_reply(committer, st, rec, x_meta)
                                 save_state(st)
                                 d.update({"matched": True, "reason": x_reason, "reply": x_text,
                                           "dest": x_dest, "capability": cap,

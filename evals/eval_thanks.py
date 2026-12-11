@@ -12,8 +12,11 @@ removing thanks from REPLY_TABLE used to change no suite's result.
 Run:  python3 evals/eval_thanks.py               (exit 0 = pass)
       python3 evals/eval_thanks.py --self-test   also proves the checks can FAIL
 """
+import hashlib
 import importlib.util
 import inspect
+import json
+import tempfile
 import os
 import re
 import sys
@@ -51,6 +54,7 @@ OURS = "!27ca6210"
 OWN = {111, 222}                      # Cal's sent packet ids
 CFG = {"RESPONDER_ENABLED": "true", "THANKS_REPLY_ENABLED": "true"}
 QUIET = lambda cfg, ts=None: (False, 5.0, "quiet")     # noqa: E731
+LANGUAGE_FP = "139f2bb470151a94"      # fingerprint of the accepted language; see "language: pinned"
 
 ANSWER = [   # (text, reply_to_cal, kind) -- the real ones first
     ("Cal, I'm really grateful for you! You're really putting in work.", False, "appreciate"),  # THET
@@ -131,13 +135,14 @@ def rec(text, **kw):
     return r
 
 
-def plan(r, cfg=None, st=None, own=OWN, busy=QUIET):
+def plan(r, cfg=None, st=None, own=OWN, busy=QUIET, planner=None):
     keep = responder.channel_busy
     if busy is not None:
         responder.channel_busy = busy
     try:
-        out = responder.plan_thanks(dict(CFG, **(cfg or {})), st if st is not None else {}, r,
-                                    OURS, ts=NOW, own_ids=own)
+        out = (planner or responder.plan_thanks)(dict(CFG, **(cfg or {})),
+                                                 st if st is not None else {}, r,
+                                                 OURS, ts=NOW, own_ids=own)
     finally:
         responder.channel_busy = keep
     ok, why, dest, ch, text, gates, meta = out
@@ -182,6 +187,15 @@ def run():
     ck("wiring: main() walks the table after sigreport and holiday, before the ladder",
        -1 not in (i_sig, i_hol, i_tab, i_ladder) and i_sig < i_hol < i_tab < i_ladder,
        (i_sig, i_hol, i_tab, i_ladder))
+    ck("wiring: main() spends the budget through commit_reply",
+       src.count("commit_reply(committer, st, rec, x_meta)") == 1)
+
+    # --- the accepted language is pinned. Widening a shape or an emoji changes this fingerprint,
+    # so it fails here until the change is deliberate: re-run the review's attacks, then update.
+    fp = hashlib.sha256("\n".join([thx._THANKS_RE.pattern, thx._OTHER_RE.pattern,
+                                    "".join(sorted(thx._EMOJI_OK)), str(thx._MAX_WORDS)]
+                                   ).encode()).hexdigest()[:16]
+    ck("language: pinned", fp == LANGUAGE_FP, fp)
 
     # --- the lines: 5 to 7 words, no digits, nothing from the sender ---------------------------
     for kind in ("welcome", "appreciate"):
@@ -226,7 +240,22 @@ def run():
     ok, why, *_ = plan(dict(THET, **{"from": OURS}))
     ck("plan: never itself", not ok and why == "self", why)
 
-    # --- budgets -------------------------------------------------------------------------------
+    # --- budgets, spent the way main() spends them --------------------------------------------
+    row = dict((r[0], r) for r in responder.REPLY_TABLE)["thanks"]
+
+    def stream(senders):
+        st_, sent = {}, 0
+        for snd in senders:
+            ok_, _, _, _, _, _, m_ = plan(dict(THET, **{"from": snd}), st=st_, planner=row[1])
+            if ok_:
+                sent += 1
+                responder.commit_reply(row[2], st_, {"from": snd}, m_)
+        return sent
+    n20 = stream([f"!{i:08x}" for i in range(20) for _ in range(3)])
+    ck("budget (live path): 20 senders x 3 -> the daily cap of 6", n20 == 6, n20)
+    nab = stream(["!aaaaaaaa", "!bbbbbbbb", "!aaaaaaaa", "!bbbbbbbb", "!aaaaaaaa"])
+    ck("budget (live path): A B A B A -> 2", nab == 2, nab)
+
     st = {}
     ok, _, _, _, _, _, meta = plan(THET, st=st)
     responder.commit_thanks(st, THET["from"], meta.get("day", "2026-12-10"))
@@ -253,6 +282,23 @@ def run():
         responder.STATUS = keep_status
     ck("budget: an unreadable status file is a busy channel", not ok
        and why == "thanks_channel_status_unreadable", why)
+    with tempfile.TemporaryDirectory() as d:
+        sp = os.path.join(d, "status.json")
+        for body, age, want in (({"metrics": {"chUtil": 5.0}}, 3600, "thanks_channel_status_stale"),
+                                ({"metrics": {}}, 0, "thanks_channel_util_absent"),
+                                ({"metrics": {"chUtil": "x"}}, 0, "thanks_channel_util_not_a_number"),
+                                ({"metrics": {"chUtil": 5.0}}, 0, None)):
+            json.dump(body, open(sp, "w"))
+            os.utime(sp, (NOW - age, NOW - age))
+            responder.STATUS = sp
+            try:
+                ok, why, *_ = plan(THET, busy=None)
+            finally:
+                responder.STATUS = keep_status
+            if want:
+                ck(f"budget: {want[15:]} is a busy channel", not ok and why == want, why)
+            else:
+                ck("budget: a fresh quiet status is quiet", ok, why)
 
     # --- corrupt state refuses, never raises; commit repairs, never raises ----------------------
     for bad in ({"thanks_per_sender": "x"}, {"thanks_per_sender": {"!other": None}},
@@ -323,6 +369,19 @@ MUTATIONS = {
         lambda f: lambda cfg, ts=None: (lambda r: (False, r[1], "quiet") if r[2] == "status_unreadable"
                                         else r)(f(cfg, ts=ts)))(responder.channel_busy)),
     "fragile commit": lambda: setattr(responder, "commit_thanks", _fragile_commit),
+    "cap never reached": lambda: setattr(responder, "commit_thanks", (lambda f: lambda st, s, d: (
+        f(st, s, d), st.__setitem__("thanks_day", {d: 1})))(responder.commit_thanks)),
+    "per-sender only blocks a repeat": lambda: setattr(responder, "commit_thanks", (lambda f: lambda st, s, d: (
+        f(st, s, d), st.__setitem__("thanks_per_sender", {s: d})))(responder.commit_thanks)),
+    "commit_reply passes the wrong thing": lambda: setattr(responder, "commit_reply",
+                                                           lambda c, st, rec, m: c(m)),
+    "commit_reply does nothing": lambda: setattr(responder, "commit_reply", lambda c, st, rec, m: None),
+    "stale status is quiet": lambda: setattr(responder, "channel_busy", (
+        lambda f: lambda cfg, ts=None: (lambda r: (False, r[1], "quiet") if r[2] == "status_stale"
+                                        else r)(f(cfg, ts=ts)))(responder.channel_busy)),
+    "side clause + whats the weather": _re("_OTHER_RE", lambda p: p + "|(?:whats the weather)"),
+    "thanks a bunch": _re("_THANKS_RE", lambda p: p + "|(?:thanks a bunch)"),
+    "emoji + 😂": lambda: setattr(thx, "_EMOJI_OK", thx._EMOJI_OK | {"😂"}),
 }
 
 
@@ -335,7 +394,7 @@ if __name__ == "__main__":
         keep = {n: getattr(thx, n) for n in ("match", "_OTHER_RE", "_THANKS_RE",
                                               "_MAX_WORDS", "reply_text", "_EMOJI_OK")}
         keep_r = {n: getattr(responder, n) for n in ("commit_thanks", "_int_cfg", "channel_busy",
-                                                      "REPLY_TABLE")}
+                                                      "REPLY_TABLE", "commit_reply")}
         for name, mutate in MUTATIONS.items():
             mutate()
             try:
