@@ -410,7 +410,7 @@ RECORDS = (
     {
         "flag": "THANKS_REPLY_ENABLED", "name": "thank-you reply", "kind": "doer",
         "module": "thanks.py", "model_runs": False,
-        "answers": "A thank-you said to Cal gets a fixed line back: you're welcome for thanks "
+        "answers": "A thank-you said to Cal gets a fixed line back, never the sender's name: you're welcome for thanks "
                    "after something Cal said, appreciation for thanks that names Cal. Added "
                    "2026-12-10.",
         "trigger": "A broadcast of twenty-five words or fewer with a thank-you word that names Cal "

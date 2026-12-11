@@ -1372,37 +1372,6 @@ def resolve_relay(relay_byte):
     return sigreport.clean_name(hits[0])
 
 
-_SHORT_CACHE = {"mtime": None, "by_id": {}}
-
-
-def sender_short(node_id, path=None):
-    """A sender's short name from the bridge's nodes.json, or None. Only a name that passes
-    sigreport.clean_name (rejects, never repairs) is returned, because it goes on air. Every
-    failure is quiet: the name decorates a reply and must never stop one."""
-    if not isinstance(node_id, str):
-        return None
-    p = path or NODES
-    try:
-        m = os.path.getmtime(p)
-    except OSError:
-        return None
-    if path is not None or _SHORT_CACHE["mtime"] != m:
-        by_id = {}
-        try:
-            with open(p) as f:
-                data = json.load(f)
-            for n in (data.get("nodes") or []):
-                nid = (n or {}).get("id")
-                if isinstance(nid, str):
-                    by_id[nid] = n.get("short")
-        except Exception:                                      # noqa: BLE001
-            return None
-        if path is not None:
-            return sigreport.clean_name(by_id.get(node_id))
-        _SHORT_CACHE.update({"mtime": m, "by_id": by_id})
-    return sigreport.clean_name(_SHORT_CACHE["by_id"].get(node_id))
-
-
 def own_packet_ids(path=None):
     """Packet ids of everything Cal has transmitted, from the bridge's sent log. None when the
     log cannot be read -- unknown, not empty, so the reply gate below fails closed."""
@@ -1829,11 +1798,11 @@ def commit_chiefs(st, sender, day, ts=None):
         del cp[s_]
 
 
-def plan_thanks(cfg, st, rec, ours, ts=None, own_ids=None, name_of=None):
+def plan_thanks(cfg, st, rec, ours, ts=None, own_ids=None):
     """A thank-you said to Cal gets a fixed line back (thanks.py, 2026-12-10). Same contract as
     plan_holiday. "Said to Cal" is the firmware's reply_to against Cal's sent ids, or the text
-    naming Cal; a broadcast thanks with neither belongs to someone else. `name_of` (default
-    sender_short) is injectable; no name, the anonymous line."""
+    naming Cal; a broadcast thanks with neither belongs to someone else. The sender's name is
+    never said: a short name is attacker-chosen text (review 2026-12-10)."""
     import thanks as _thx
     ts = time.time() if ts is None else ts
     ch = rec.get("channel", 0)
@@ -1877,11 +1846,7 @@ def plan_thanks(cfg, st, rec, ours, ts=None, own_ids=None, name_of=None):
     busy, util, why = channel_busy(cfg, ts=ts)
     if not mark("channel_quiet", not busy):
         return no("thanks_channel_" + why)
-    try:
-        name = (name_of or sender_short)(sender)
-    except Exception:                                          # noqa: BLE001
-        name = None
-    text = _thx.reply_text(kind, name, st.get("thanks_turn", 0))
+    text = _thx.reply_text(kind, st.get("thanks_turn", 0))
     if not mark("has_line", text is not None):
         return no("thanks_no_line")
     return True, "thanks", "^all", ch, text, gates, {"day": day, "kind": kind}
