@@ -2109,6 +2109,16 @@ def read_new(st):
             yield None, pos           # skip malformed but advance past it
 
 
+# The fixed-answer replies that run after sigreport and the holiday wish, in order, ahead of
+# both ladders. A module-level table rather than a literal inside main() so the wiring itself is
+# testable (eval_thanks: removing or reordering an entry used to change no suite's result).
+REPLY_TABLE = (
+    ("friday", plan_friday, commit_friday),
+    ("chiefs", plan_chiefs, commit_chiefs),
+    ("thanks", plan_thanks, commit_thanks),       # 2026-12-10: a thank-you said to Cal
+)
+
+
 def main():
     os.makedirs(OUTBOX, exist_ok=True)
 
@@ -2211,21 +2221,14 @@ def main():
                         # FRIDAY WISH and CHIEFS ASK (2026-12-04). Same place and contract as
                         # the holiday wish: fixed answers ahead of both ladders.
                         f_done = False
-                        for cap, planner, committer in (
-                                ("friday", plan_friday,
-                                 lambda m: commit_friday(st, rec.get("from"), m["day"])),
-                                ("chiefs", plan_chiefs,
-                                 lambda m: commit_chiefs(st, rec.get("from"), m["day"])),
-                                # THANKS (2026-12-10): a thank-you said to Cal.
-                                ("thanks", plan_thanks,
-                                 lambda m: commit_thanks(st, rec.get("from"), m["day"]))):
+                        for cap, planner, committer in REPLY_TABLE:
                             x_ok, x_reason, x_dest, x_ch, x_text, x_gates, x_meta = planner(
                                 cfg, st, rec, ours, own_ids=own_packet_ids())
                             if len(x_gates) > 1 and x_gates[1]["pass"]:
                                 d[cap + "_gates"] = x_gates
                             if x_ok:
                                 enqueue(x_text, x_dest, x_ch)
-                                committer(x_meta)
+                                committer(st, rec.get("from"), x_meta["day"])
                                 save_state(st)
                                 d.update({"matched": True, "reason": x_reason, "reply": x_text,
                                           "dest": x_dest, "capability": cap,

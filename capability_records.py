@@ -413,13 +413,14 @@ RECORDS = (
         "answers": "A thank-you said to Cal gets a fixed line back, never the sender's name: you're welcome for thanks "
                    "after something Cal said, appreciation for thanks that names Cal. Added "
                    "2026-12-10.",
-        "trigger": "A broadcast of twenty-five words or fewer with a thank-you word that names Cal "
-                   "or replies to one of Cal's own messages, and asks nothing.",
+        "trigger": "A broadcast of twenty-five words or fewer, built only from fixed thank-you "
+                   "phrases (thanks Cal, grateful for you, appreciate the help), that names Cal or "
+                   "replies to one of Cal's own messages.",
         "who": "anyone",
         "out_of_scope": [
-            {"limit": "Every word must be thank-you vocabulary or warm filler, and every character "
-                      "plain text or a friendly emoji. Anything else (a question, a request, "
-                      "sarcasm, another person) gets nothing.", "where": "thanks.py:match"},
+            {"limit": "Every phrase in the message must be one of the fixed thank-you shapes. "
+                      "Anything else (a question, a request, sarcasm, another person) gets "
+                      "nothing.", "where": "thanks.py:match"},
             {"limit": "Never a thanks meant for another station; once per sender per day, a daily "
                       "cap, broadcasts only, never into a busy channel.",
              "where": "responder.py:plan_thanks"},

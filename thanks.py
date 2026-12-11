@@ -11,45 +11,52 @@ WHO IT IS FOR. Only a thank-you AIMED AT CAL, read two ways:
   * the firmware says it is a reply to one of Cal's own packets (reply_to in Cal's sent ids).
 The reply_to half is decided by the caller (responder.plan_thanks), which owns the sent log.
 
-WHY IT IS THIS NARROW. Two adversarial reviews (2026-12-10) broke two earlier versions:
-  1. A blocklist of spoiler words. Sarcasm, complaints, requests and other people are an OPEN
-     class; "thanks cal, worst bot ever" and "Thanks Cal 🙄" got a cheerful line.
-  2. An allowlist that was too generous. Its own words combined into commands ("thanks Cal, do
-     your job"), questions without a "?" ("Thanks Cal, are you up"), requests that should have
-     been a signal report ("thanks cal, signal check"), and other people's sign-offs ("Thanks
-     all! -Cal"); ":(" and 👏👏👏 passed as punctuation and emoji; and the sender's short name,
-     which is attacker-chosen, put "Thanks FUCK, glad you're on here!" on air.
-So: every WORD must be in _OK, which holds thanks words, Cal, and warm filler that cannot form a
-request, a command or a question. "help" counts only as a thing being thanked for ("the help",
-"your help", "for help"). Every non-letter CHARACTER must be in _PUNCT_OK or _EMOJI_OK. And the
-sender's name is never said. Widening any of these is a decision with a reason, and
-eval_thanks.py holds one refusal per word so that a widening has to survive it.
+A GRAMMAR, NOT A WORD LIST. Three adversarial reviews (2026-12-10) broke three matchers:
+  1. a blocklist of spoiler words -- sarcasm and complaints are an open class;
+  2. a generous word allowlist -- its words built commands ("do your job"), questions ("are you
+     up") and requests ("signal check"), and the sender's attacker-chosen name went on air;
+  3. a narrow word allowlist -- still any ORDER of allowed words passed (3,367 of 3,481 two-word
+     tails): "thanks cal you on here" (a question), "Cal, I'm here for help, thanks" (a request),
+     "So much for the help, Cal. Thanks." (sarcasm).
+So now the message is split into clauses at . , ! and EVERY clause must fully match one of the
+fixed shapes in _THANKS_CLAUSES / _OTHER_CLAUSES, and at least one must be a thank-you shape.
+Only the friendly emoji in _EMOJI_OK and skin tones are removed first; any other character stays
+in its clause and so fails it (no "-", so "Thanks for the help! -Cal" -- somebody signing as Cal -- is refused; no 🙂, which
+reads passive-aggressive). Widening a shape is a decision with a reason; eval_thanks.py holds
+every attack string from the three reviews.
 
 THE TWO REPLIES. A thanks in reply to something Cal SAID gets a you're-welcome; a thanks that
 names Cal out of the blue gets appreciation back. Both are about THEM: no line describes Cal.
 Every line is five to seven words and carries no digits.
 """
 import re
-import unicodedata
 
 _MAX_WORDS = 25
 
-_THANKS_WORDS = frozenset(("thanks", "thank", "thankyou", "thx", "thnx", "thanx", "tysm", "tyvm",
-                           "grateful", "appreciate", "appreciated", "kudos"))
+_CAL = r"cal(?: ht)?"
+_INTENS = r"(?: so much| very much| again)?"
+_THX = r"(?:thanks|thank you|thank u|thankyou|thx|thnx|thanx|tysm|tyvm|many thanks|big thanks|kudos)"
+_THING = r"(?:help|work|report|signal report|reply|answer|info)"
+_FOR = rf"(?: for (?:the|your|all the) {_THING}| for everything| for being (?:on )?here)?"
+_ADV = r"(?:really |truly |so )?"
 
-# The whole vocabulary. No verb that asks or orders (do, are, check, say, answer, copy, keep...),
-# no "all"/"everyone" (a thanks to the room), no "lot" (the stock sarcastic thank-you), no "hard",
-# "job", "just" or "up" (they built "do your job" and "you up").
-_OK = _THANKS_WORDS | frozenset((
-    "cal", "ht", "you", "so", "very", "much", "really", "again", "for", "the", "your", "you're",
-    "youre", "i", "i'm", "im", "help", "helped", "work", "putting", "in", "being", "here", "on",
-    "mesh", "that", "awesome", "great", "good", "nice", "hey", "hi", "oh", "wow", "buddy", "friend",
-    "man", "everything", "truly", "big", "many", "a", "of", "and", "always", "been", "glad"))
+# Thank-you shapes: at least one clause must be one of these.
+_THANKS_CLAUSES = (
+    rf"(?:{_CAL} )?(?:awesome |great )?{_THX}{_INTENS}(?: {_CAL})?{_FOR}(?: {_CAL})?",
+    rf"(?:{_CAL} )?(?:i'm |im |i am )?{_ADV}grateful(?: for you| for (?:the|your) help)?(?: {_CAL})?",
+    rf"(?:{_CAL} )?(?:i )?{_ADV}appreciate(?: you| it| that| the help| your help| your work)(?: {_CAL})?",
+)
+# Shapes allowed BESIDE a thank-you clause, never on their own.
+_OTHER_CLAUSES = (
+    rf"(?:hey |hi )?{_CAL}",
+    r"(?:you're|youre) (?:really |truly )?putting in (?:the )?work",
+    r"(?:great|awesome) work",
+    r"(?:that|it) (?:really )?helped",
+)
+_THANKS_RE = re.compile("|".join(f"(?:{c})" for c in _THANKS_CLAUSES))
+_OTHER_RE = re.compile("|".join(f"(?:{c})" for c in _OTHER_CLAUSES))
 
-_HELP_AFTER = frozenset(("the", "your", "for"))
-
-_PUNCT_OK = set(".,!'’-")
-_EMOJI_OK = set("🙏👍🙂😊😀😃😄🎉💯🤙❤♥💙💚💛🧡💜") | {"️"}
+_EMOJI_OK = set("🙏👍😊❤♥💙💚💛🧡💜") | {"️"}
 
 WELCOME = ("You're welcome! Happy to help anytime.",
            "Anytime! Glad it helped you out.",
@@ -61,46 +68,40 @@ APPRECIATE = ("Thank you! Glad you're on here.",
 MAX_CHARS = 200
 
 
-def _chars_ok(text):
-    for c in text:
-        if c in " \t\n" or c in _PUNCT_OK or c in _EMOJI_OK:
-            continue
-        if c.isascii() and (c.isalpha() or c.isdigit()):
-            continue
-        if unicodedata.category(c) == "Sk" and 0x1F3FB <= ord(c) <= 0x1F3FF:   # skin tones
-            continue
-        return False
-    return True
-
-
-def _words(text):
+def _clauses(text):
     t = text.lower().replace("’", "'")
-    t = re.sub(r"[^a-z0-9' ]", " ", t)
-    return [w.strip("'") for w in t.split() if w.strip("'")]
+    t = re.sub(r"[\U0001F3FB-\U0001F3FF️]", "", t)
+    t = "".join(" " if c in _EMOJI_OK else c for c in t)
+    parts = re.split(r"[.,!]+", t)
+    return [re.sub(r"\s+", " ", p).strip() for p in parts if p.strip()]
 
 
 def names_cal(text):
     """True if the message names Cal as a word ("Cal", "Cal HT"), not inside another word."""
-    return isinstance(text, str) and "cal" in _words(text)
+    return isinstance(text, str) and re.search(r"(?<![a-z'])cal(?![a-z'])", text.lower()) is not None
 
 
 def match(text, reply_to_cal=False):
     """"welcome" (thanks for something Cal said), "appreciate" (thanks that names Cal), or None.
     `reply_to_cal` is the caller's reading of the firmware's reply_to against Cal's sent ids."""
-    if not isinstance(text, str) or not text.strip() or not _chars_ok(text):
+    if not isinstance(text, str) or not text.strip():
         return None
-    words = _words(text)
-    if not words or len(words) > _MAX_WORDS:
+    if len(text.split()) > _MAX_WORDS:
         return None
-    if not any(w in _THANKS_WORDS for w in words):
+    cl = _clauses(text)
+    if not cl:
         return None
-    if any(w not in _OK for w in words):
-        return None
-    if any(w == "help" and (i == 0 or words[i - 1] not in _HELP_AFTER) for i, w in enumerate(words)):
+    thanked = False
+    for c in cl:
+        if _THANKS_RE.fullmatch(c):
+            thanked = True
+        elif not _OTHER_RE.fullmatch(c):
+            return None
+    if not thanked:
         return None
     if reply_to_cal is True:
         return "welcome"
-    if "cal" in words:
+    if names_cal(" ".join(cl)):
         return "appreciate"
     return None
 

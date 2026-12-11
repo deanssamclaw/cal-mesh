@@ -3,16 +3,17 @@
 it answers, who it refuses, the budgets and the lines themselves are tested, and the checks are
 proved able to fail.
 
-HOW THE REFUSALS ARE BUILT. Two adversarial reviews (2026-12-10) broke two earlier matchers. The
-second also showed that most refusal strings here were refused for the WRONG reason -- some other
-word outside the vocabulary -- so letting the hostile word itself into the vocabulary went
-unnoticed. So each refusal below is "thanks cal" (which IS answered) plus exactly ONE hostile
-word or character. Admitting that word or character to thanks.py breaks exactly that check.
+HOW THE REFUSALS ARE BUILT. Three adversarial reviews (2026-12-10) broke three earlier matchers;
+every string that got a cheerful line from any of them is in REFUSE. On top of those, each
+HOSTILE_WORDS / HOSTILE_CHARS check is "thanks cal" (which IS answered) plus exactly ONE hostile
+word or character, so admitting it is caught by exactly that check. The wiring is checked too:
+removing thanks from REPLY_TABLE used to change no suite's result.
 
 Run:  python3 evals/eval_thanks.py               (exit 0 = pass)
       python3 evals/eval_thanks.py --self-test   also proves the checks can FAIL
 """
 import importlib.util
+import inspect
 import os
 import re
 import sys
@@ -58,24 +59,70 @@ ANSWER = [   # (text, reply_to_cal, kind) -- the real ones first
     ("Thanks Cal!", False, "appreciate"),
     ("thank you cal ht 🙏", False, "appreciate"),
     ("Thanks so much Cal, appreciate the help 👍", False, "appreciate"),
-    ("thanks cal for help", False, "appreciate"),
+    ("thanks for the help cal", False, "appreciate"),
     ("Thanks Cal, that helped", True, "welcome"),      # a reply to Cal wins over the name
+    ("thanks for the report", True, "welcome"),
+    ("Hey Cal, thanks again!", False, "appreciate"),
 ]
 
-# One hostile WORD each, appended to "thanks cal". Sarcasm, complaints, commands, questions
-# without a "?", requests that are a signal check, other people, and a thanks to the room.
+# Every string that got a cheerful line from an earlier matcher (three reviews, 2026-12-10),
+# plus the obvious neighbours. (text, reply_to_cal). Every one must get nothing.
+REFUSE = [
+    # review 1 -- sarcasm, complaints, requests, other people
+    ("yeah thanks a lot Cal", False), ("thanks a lot Cal", False),
+    ("thanks for ruining the channel Cal", False), ("Cal thanks for flooding the mesh", False),
+    ("thanks cal, worst bot ever", False), ("thanks cal you idiot", False),
+    ("Cal is useless, thanks", False), ("thanks cal, the forecast was way off", False),
+    ("thank god cal is gone", False), ("thanks Cal, nope", False), ("thanks Cal lol", False),
+    ("Thanks Cal 🙄", False), ("Thanks Cal 🖕", False), ("thanks cal, wasnt helpful", False),
+    ("thanks cal; unsubscribe", False), ("Thanks Cal for jamming", False),
+    ("Thanks Cal, Dean says turn off", False), ("thanks Cal but the forecast was wrong", False),
+    ("no thanks Cal", False), ("Cal thanks for nothing", False), ("thanks cal /s", False),
+    ("Thanks Cal. Weather tomorrow", False), ("thanks Cal what is the weather tomorrow", False),
+    ("thanks cal, sunrise tomorrow", False), ("Thanks to Cal Smith for the coffee", False),
+    ("Hey Cal (KD0XYZ) thanks for the QSO", False), ("tell Cal thanks for me Bob", False),
+    ("@Bob thanks, cal you too", False), ("Bob: thanks Cal said hi", False),
+    ("Who thanks Cal", False), ("Should I thank Cal", False),
+    ("thanks Bob, heard you too", True), ("thanks Dean", True), ("thanks everyone", True),
+    ("Thank you! Martin City!", True), ("thanks for waking me up", True),
+    ("thanks for ruining my sleep", True), ("gee thanks", True),
+    # review 2 -- allowed words combined; frowns and claps
+    ("thanks Cal, do your job", False), ("Thanks Cal, just do your job", False),
+    ("Thanks Cal, are you up", False), ("thanks Cal, you up", False),
+    ("Cal, do you copy, thanks", False), ("thanks cal, signal check", False),
+    ("Cal, appreciate a signal check", False), ("Cal appreciate a reply", False),
+    ("Thanks Cal, check in", False), ("Thanks Cal, say hi to the mesh", False),
+    ("Thanks all! -Cal", False), ("thanks all, i am cal", False), ("Cal thanks you all", False),
+    ("Thanks Cal :(", False), ("Thanks Cal ;)", False), ("Thanks Cal 👏👏👏", False),
+    # review 3 -- any order of allowed words
+    ("Thanks Cal, you good", False), ("thanks cal you on here", False), ("Cal on here, thanks", False),
+    ("thanks cal, you here", False), ("thanks cal you been on here", False),
+    ("Cal, I'm here for help, thanks", False), ("thanks cal, i'm on here for help", False),
+    ("So much for the help, Cal. Thanks.", False), ("so much for that, thanks cal", False),
+    ("so much for the help. thanks", True), ("Thanks for the help! -Cal", False),
+    ("thanks so much! - cal", False), ("Oh great, thanks Cal", False), ("wow. thanks cal.", False),
+    ("thanks cal 🙂", False), ("oh great, thanks", True), ("thanks cal, i'm good", False),
+    ("i'm good, thanks cal", False), ("thanks cal for help", False),
+    # not aimed at Cal, or not a thank-you at all
+    ("Thanks everyone!", False), ("Hear you in Olathe", False), ("thanks california", False),
+    ("thanks for the calibration tips", False), ("Cal you rock", False), ("Hey Cal", False),
+    ("Cal, great work", False), ("Cal, you're really putting in work", False),
+    ("thanks", False), ("thank you", False), ("", True), ("👍", True), ("cal", False),
+]
+
+# One hostile WORD each, appended to "thanks cal" (which IS answered).
 HOSTILE_WORDS = (
     "lot yeah worst ruining flooding useless idiot nope nah lol smh wtf ugh wasnt didnt not no "
     "nothing never but though gone god do job just are up keep check signal report reply answer "
-    "copy say hi-there all everyone everybody am is weather tomorrow sunrise forecast please hard "
-    "smith bob dean tell me who should unsubscribe jamming turn off waking gee sarcasm s"
+    "copy say all everyone am is weather tomorrow sunrise forecast please hard smith bob dean "
+    "tell me who should unsubscribe jamming turn off waking gee sarcasm whatever sure spam stop "
+    "bad need can test finally good here on"
 ).split()
-# One hostile CHARACTER each: frowns and winks, every question mark, markup, look-alikes,
-# invisible and direction-changing characters, and emoji that are not friendly.
+# One hostile CHARACTER each.
 HOSTILE_CHARS = (":", ";", "(", ")", "?", "¿", "؟", "﹖", "‽", "⁇", "？", "@", "/", "#", "`", "´",
-                 "*", "&", "Ж", "é", "Ｃ", "​", "‍", "‮", "́", "🙄", "🖕", "👏",
-                 "👎", "💩", "🤡", "😒", "🤬", "😡", "🙃")
-
+                 "*", "&", "-", "~", '"', "…", "Ж", "é", "Ｃ", "0", "7", "​", "‍",
+                 "‮", "́", "🙄", "🖕", "👏", "👎", "💩", "🤡", "😒", "🤬", "😡", "🙃",
+                 "🙂", "😐", "💀", "🤦")
 
 def rec(text, **kw):
     r = {"from": "!db51e050", "to": "^all", "channel": 0, "text": text, "reaction": False,
@@ -103,9 +150,12 @@ def run():
     for text, to_cal, want in ANSWER:
         got = thx.match(text, reply_to_cal=to_cal)
         ck(f"answer {text[:40]!r}", got == want, f"got {got!r} want {want!r}")
+    for text, to_cal in REFUSE:
+        got = thx.match(text, reply_to_cal=to_cal)
+        ck(f"refuse {text[:40]!r} reply_to_cal={to_cal}", got is None, f"got {got!r}")
     ck("base: 'thanks cal' is answered", thx.match("thanks cal") == "appreciate")
     for w in HOSTILE_WORDS:
-        for text in (f"thanks cal {w}", f"{w} thanks cal"):
+        for text in (f"thanks cal {w}", f"{w} thanks cal", f"thanks cal, {w}"):
             got = thx.match(text)
             ck(f"refuse word {text!r}", got is None, f"got {got!r}")
         got = thx.match(f"thank you {w}", reply_to_cal=True)
@@ -114,20 +164,24 @@ def run():
         for text in (f"thanks cal {c}", f"thanks cal{c}", f"thanks c{c}al"):
             got = thx.match(text)
             ck(f"refuse char {text!r}", got is None, f"got {got!r}")
-    for text in ("Cal you're awesome", "Hey Cal", "cal great work", "Cal, you're on here"):
-        ck(f"no thank-you word, no reply {text!r}", thx.match(text) is None, thx.match(text))
-    for text in ("help thanks cal", "cal help thanks", "thanks cal help"):
-        ck(f"help as a request {text!r}", thx.match(text) is None, thx.match(text))
-    for text, to_cal in (("Thank you! Martin City!", False), ("Thanks everyone!", False),
-                         ("thanks california", False), ("thanks calibration", False),
-                         ("thanks", False), ("", True), ("👍", True), ("thank you", False)):
-        ck(f"not aimed at Cal {text!r}", thx.match(text, reply_to_cal=to_cal) is None,
-           thx.match(text, reply_to_cal=to_cal))
-    # A literal, not thx._MAX_WORDS: a fixture built from the constant under test cannot fail.
-    ck("words: 25 is answered", thx.match("thanks cal " + "really " * 23) == "appreciate")
-    ck("words: 26 is not", thx.match("thanks cal " + "really " * 24) is None)
+    # Literals, not thx._MAX_WORDS: a fixture built from the constant under test cannot fail.
+    ck("words: 25 is answered", thx.match("thanks cal, " * 12 + "thanks") == "appreciate")
+    ck("words: 26 is not", thx.match("thanks cal, " * 13) is None)
     ck("match: non-text is quiet", thx.match(None) is None and thx.match(42) is None)
     ck("names_cal: word only", thx.names_cal("Hey Cal") and not thx.names_cal("calibrate"))
+
+    # --- the wiring: in main(), after sigreport and the holiday wish, ahead of both ladders ------
+    names = [r[0] for r in responder.REPLY_TABLE]
+    ck("wiring: thanks is in the reply table", "thanks" in names, names)
+    row = dict((r[0], r) for r in responder.REPLY_TABLE).get("thanks")
+    ck("wiring: with its own planner and committer", row is not None
+       and row[1] is responder.plan_thanks and row[2] is responder.commit_thanks, row)
+    src = inspect.getsource(responder.main)
+    i_sig, i_hol = src.find("plan_sigreport(cfg"), src.find("plan_holiday(")
+    i_tab, i_ladder = src.find("in REPLY_TABLE"), src.find("if should:")
+    ck("wiring: main() walks the table after sigreport and holiday, before the ladder",
+       -1 not in (i_sig, i_hol, i_tab, i_ladder) and i_sig < i_hol < i_tab < i_ladder,
+       (i_sig, i_hol, i_tab, i_ladder))
 
     # --- the lines: 5 to 7 words, no digits, nothing from the sender ---------------------------
     for kind in ("welcome", "appreciate"):
@@ -227,11 +281,6 @@ def run():
     return list(FAILS)
 
 
-class _Everything(frozenset):
-    def __contains__(self, item):
-        return True
-
-
 def _fragile_commit(st, sender, day):
     st.setdefault("thanks_per_sender", {})[sender] = day
     d = st.setdefault("thanks_day", {})
@@ -241,29 +290,31 @@ def _fragile_commit(st, sender, day):
     st["thanks_turn"] = st.get("thanks_turn", 0) + 1
 
 
-def _widen(*words):
-    return lambda: setattr(thx, "_OK", thx._OK | set(words))
+def _re(attr, pattern):
+    return lambda: setattr(thx, attr, re.compile(pattern(getattr(thx, attr).pattern)))
 
 
 MUTATIONS = {
     "any thanks, aimed or not": lambda: setattr(thx, "match", (lambda f: lambda t, reply_to_cal=False:
                                                                f(t, True))(thx.match)),
-    "open vocabulary": lambda: setattr(thx, "_OK", _Everything()),
-    "vocabulary + do": _widen("do"), "vocabulary + are": _widen("are"),
-    "vocabulary + check": _widen("check"), "vocabulary + all": _widen("all"),
-    "vocabulary + not": _widen("not"), "vocabulary + lot": _widen("lot"),
-    "vocabulary + weather": _widen("weather"), "vocabulary + up": _widen("up"),
-    "characters unchecked": lambda: setattr(thx, "_chars_ok", lambda t: True),
-    "any script's letters": lambda: setattr(thx, "_chars_ok", (lambda f: lambda t: f(
-        "".join("a" if ch.isalpha() else ch for ch in t)))(thx._chars_ok)),
-    "punctuation + :;()": lambda: setattr(thx, "_PUNCT_OK", thx._PUNCT_OK | set(":;()")),
-    "punctuation + @/#": lambda: setattr(thx, "_PUNCT_OK", thx._PUNCT_OK | set("@/#")),
+    "any side clause": _re("_OTHER_RE", lambda p: ".*"),
+    "thanks clause takes any tail": _re("_THANKS_RE", lambda p: f"(?:{p})(?: .*)?"),
+    "thanks clause takes any head": _re("_THANKS_RE", lambda p: f"(?:.* )?(?:{p})"),
+    "side clause counts as thanks": lambda: setattr(thx, "_THANKS_RE", re.compile(
+        thx._THANKS_RE.pattern + "|" + thx._OTHER_RE.pattern)),
+    "for help": _re("_THANKS_RE", lambda p: p.replace("(?:the|your|all the) ", "(?:(?:the|your|all the) )?")),
+    "oh and wow": _re("_OTHER_RE", lambda p: p + "|(?:oh(?: great)?|wow)"),
+    "so much for": _re("_OTHER_RE", lambda p: p + "|(?:so much for (?:the|your) help|so much for that)"),
+    "you on here": _re("_OTHER_RE", lambda p: p + "|(?:you (?:good|here|on here|been on here))"),
+    "emoji + 🙂": lambda: setattr(thx, "_EMOJI_OK", thx._EMOJI_OK | {"🙂"}),
     "emoji + 👏": lambda: setattr(thx, "_EMOJI_OK", thx._EMOJI_OK | {"👏"}),
-    "emoji + 👎": lambda: setattr(thx, "_EMOJI_OK", thx._EMOJI_OK | {"👎"}),
-    "no thank-you word needed": lambda: setattr(thx, "_THANKS_WORDS", thx._OK),
-    "help anywhere": lambda: setattr(thx, "_HELP_AFTER", _Everything()),
+    "emoji + 💀": lambda: setattr(thx, "_EMOJI_OK", thx._EMOJI_OK | {"💀"}),
     "word limit +1": lambda: setattr(thx, "_MAX_WORDS", thx._MAX_WORDS + 1),
     "no rotation": lambda: setattr(thx, "reply_text", (lambda f: lambda k, turn=0: f(k, 0))(thx.reply_text)),
+    "dropped from the table": lambda: setattr(responder, "REPLY_TABLE", tuple(
+        r for r in responder.REPLY_TABLE if r[0] != "thanks")),
+    "wrong committer in the table": lambda: setattr(responder, "REPLY_TABLE", tuple(
+        (r[0], r[1], responder.commit_friday) if r[0] == "thanks" else r for r in responder.REPLY_TABLE)),
     "no per-sender budget": lambda: setattr(responder, "commit_thanks", (lambda f: lambda st, s, d: (
         f(st, s, d), st.get("thanks_per_sender", {}).clear()))(responder.commit_thanks)),
     "no daily cap": lambda: setattr(responder, "_int_cfg", (
@@ -274,15 +325,17 @@ MUTATIONS = {
     "fragile commit": lambda: setattr(responder, "commit_thanks", _fragile_commit),
 }
 
+
 if __name__ == "__main__":
     fails = run()
     for f in fails:
         print("  FAIL " + f)
     if "--self-test" in sys.argv:
         print("self-test -- each mutation must be CAUGHT:")
-        keep = {n: getattr(thx, n) for n in ("match", "_OK", "_chars_ok", "_MAX_WORDS", "reply_text",
-                                              "_PUNCT_OK", "_EMOJI_OK", "_THANKS_WORDS", "_HELP_AFTER")}
-        keep_r = {n: getattr(responder, n) for n in ("commit_thanks", "_int_cfg", "channel_busy")}
+        keep = {n: getattr(thx, n) for n in ("match", "_OTHER_RE", "_THANKS_RE",
+                                              "_MAX_WORDS", "reply_text", "_EMOJI_OK")}
+        keep_r = {n: getattr(responder, n) for n in ("commit_thanks", "_int_cfg", "channel_busy",
+                                                      "REPLY_TABLE")}
         for name, mutate in MUTATIONS.items():
             mutate()
             try:
