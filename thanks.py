@@ -8,35 +8,46 @@ is written by a model: the reply is a fixed line, chosen by rotation.
 WHO IT IS FOR. Only a thank-you AIMED AT CAL, and the aim is read two ways:
   * the message names Cal ("thanks Cal", "Cal, I'm grateful for you"), or
   * the firmware says it is a reply to one of Cal's own packets (reply_to in Cal's sent ids).
-A broadcast "thank you!" with neither is somebody else's exchange -- the measured case is
-"Thank you! Martin City!", a thanks to another station's "Hear you in Olathe" -- and is not
-Cal's to answer. The reply_to half is decided by the caller (responder.plan_thanks), which owns
-the sent log; this module is pure text.
+The reply_to half is decided by the caller (responder.plan_thanks), which owns the sent log.
 
-WHAT IT IS NOT. A thanks with a sting gets silence, because "you're welcome" is the wrong answer
-to "thanks Cal but the forecast was wrong". So a question mark, or any word in _SPOILERS, refuses.
-Refusing a real thank-you costs nothing (silence); answering a complaint with a cheerful line is
-the defect. Long messages refuse too: past _MAX_WORDS it is a conversation, not a thank-you.
+CLOSED WORLD, NOT A BLOCKLIST. The first version refused on a list of "spoiler" words (but, not,
+wrong...). Adversarial review (2026-12-10) broke it in minutes: "yeah thanks a lot Cal", "thanks
+cal, worst bot ever", "thanks for ruining the channel Cal", "Thanks Cal 🙄", "Thanks Cal. Weather
+tomorrow" and "Thanks to Cal Smith for the coffee" all got a cheerful line, because sarcasm,
+complaints, requests and other people are an OPEN class. A wrong cheerful broadcast is the
+defect; silence on a real thank-you costs nothing. So:
+  * every WORD must be in _OK (thanks words, Cal, warm filler) -- anything else is silence;
+  * every CHARACTER must be a letter, digit, space, plain punctuation, or one of a few friendly
+    emoji (_EMOJI_OK). That one rule also refuses every question mark in every script (¿ ؟ ﹖ ‽ ⁇).
+Widening _OK or _EMOJI_OK is a decision with a reason, not a refactor.
 
-THE TWO REPLIES. A thanks in reply to something Cal SAID ("Awesome thank you!" after a signal
-report) is thanks for help, and gets a you're-welcome. A thanks that names Cal out of the blue is
-appreciation, and gets appreciation back. Both are about THEM: no line describes Cal. Every line
-is five to seven words, with or without the sender's short name, and carries no digits.
+THE TWO REPLIES. A thanks in reply to something Cal SAID gets a you're-welcome; a thanks that
+names Cal out of the blue gets appreciation back. Both are about THEM: no line describes Cal.
+Every line is five to seven words and carries no digits, with or without a name.
 """
 import re
+import unicodedata
 
 _MAX_WORDS = 25
 
-# Gratitude vocabulary, matched as whole words after normalising. "ty" is deliberately absent:
-# two letters is too short to be sure of on a public channel.
 _THANKS_WORDS = frozenset(("thanks", "thank", "thankyou", "thx", "thnx", "thanx", "tysm", "tyvm",
-                           "grateful", "appreciate", "appreciated", "appreciating", "kudos"))
+                           "grateful", "appreciate", "appreciated", "kudos"))
 
-# A thanks that carries any of these is not a plain thank-you.
-_SPOILERS = frozenset(("but", "though", "however", "except", "no", "not", "nothing", "never",
-                       "dont", "don't", "didnt", "didn't", "doesnt", "doesn't", "cant", "can't",
-                       "wont", "won't", "isnt", "isn't", "stop", "quit", "shut", "wrong", "broken",
-                       "spam", "spamming", "annoying", "sarcasm", "sarcastic", "/s"))
+# The whole vocabulary a plain thank-you to Cal may use. Built from the real ones (THET
+# 2026-12-10, MTDN 2026-08-22) plus ordinary warm filler. "lot" is left out on purpose:
+# "thanks a lot" is the stock sarcastic thank-you.
+_OK = _THANKS_WORDS | frozenset((
+    "cal", "ht", "you", "u", "ya", "so", "very", "much", "really", "again", "for", "all", "the",
+    "your", "you're", "youre", "i", "i'm", "im", "am", "we", "are", "it", "its", "it's",
+    "help", "helped", "helping", "work", "hard", "putting", "in", "being", "here", "on", "mesh",
+    "awesome", "great", "good", "nice", "cool", "job", "keep", "up", "just", "wanted", "to",
+    "say", "hey", "hi", "oh", "wow", "buddy", "friend", "man", "sir", "everything",
+    "report", "signal", "reply", "answer", "check", "copy", "that", "glad", "truly", "big",
+    "many", "a", "of", "and", "always", "do", "you've", "been"))
+
+# Characters: anything that is not a letter/digit/space must be plain punctuation or one of these.
+_PUNCT_OK = set(".,!'’-:;()")
+_EMOJI_OK = set("🙏👍🙂😊😀😃😄🎉💯🤙👏❤♥💙💚💛🧡💜🫡") | {"️", "‍"}
 
 # Lines. {n} is the sender's short name; the _anon twins are used when there is no clean name.
 WELCOME = ("You're welcome, {n}! Happy to help.",
@@ -55,43 +66,64 @@ APPRECIATE_ANON = ("Thank you! Glad you're on here.",
 MAX_CHARS = 200
 
 
-def _norm(text):
-    t = (text or "").lower().replace("’", "'").replace("？", "?")
-    t = re.sub(r"[^\w\s'?/]", " ", t)          # drop emoji and punctuation except ' ? /
-    return re.sub(r"\s+", " ", t).strip()
+def _chars_ok(text):
+    for c in text:
+        if c.isspace() or c in _PUNCT_OK or c in _EMOJI_OK:
+            continue
+        cat = unicodedata.category(c)
+        if cat in ("Ll", "Lu", "Lt") and c.isascii():
+            continue
+        if cat == "Nd" and c.isascii():
+            continue
+        if cat == "Sk" and 0x1F3FB <= ord(c) <= 0x1F3FF:   # emoji skin-tone modifiers
+            continue
+        return False
+    return True
+
+
+def _words(text):
+    t = text.lower().replace("’", "'")
+    t = re.sub(r"[^a-z0-9' ]", " ", t)
+    return [w.strip("'") for w in t.split() if w.strip("'")]
 
 
 def names_cal(text):
-    """True if the message names Cal as a word ("Cal", "Cal HT", "@Cal"), not inside another
-    word ("California", "calibrate")."""
-    return "cal" in _norm(text).replace("?", " ").split()
+    """True if the message names Cal as a word ("Cal", "Cal HT"), not inside another word."""
+    return isinstance(text, str) and "cal" in _words(text)
 
 
 def match(text, reply_to_cal=False):
     """"welcome" (thanks for something Cal said), "appreciate" (thanks that names Cal), or None.
-
-    `reply_to_cal` is the caller's reading of the firmware's reply_to against Cal's sent ids.
-    A reply to Cal is answered as thanks-for-help even when it also names Cal."""
-    t = _norm(text)
-    if not t or "?" in t:
+    `reply_to_cal` is the caller's reading of the firmware's reply_to against Cal's sent ids."""
+    if not isinstance(text, str) or not text.strip() or not _chars_ok(text):
         return None
-    words = t.split()
-    if len(words) > _MAX_WORDS:
+    words = _words(text)
+    if not words or len(words) > _MAX_WORDS:
         return None
     if not any(w in _THANKS_WORDS for w in words):
         return None
-    if any(w in _SPOILERS for w in words):
+    if any(w not in _OK for w in words):
         return None
-    if reply_to_cal:
+    if reply_to_cal is True:
         return "welcome"
     if "cal" in words:
         return "appreciate"
     return None
 
 
+def safe_name(name):
+    """A short name fit to say on air in this reply: 2-4 ASCII letters, else None. Stricter than
+    sigreport.clean_name (which allows digits and punctuation for relay ids), because these lines
+    promise no digits and "Thanks -, glad you're on here!" is not a sentence."""
+    if not isinstance(name, str):
+        return None
+    n = name.strip()
+    return n if re.fullmatch(r"[A-Za-z]{2,4}", n) else None
+
+
 def reply_text(kind, name=None, turn=0):
-    """The line for this kind, rotating on `turn`; None for an unknown kind. `name` must already
-    be a clean short name (sigreport.clean_name) or None."""
+    """The line for this kind, rotating on `turn`; None for an unknown kind."""
+    name = safe_name(name)
     if kind == "welcome":
         lines = WELCOME if name else WELCOME_ANON
     elif kind == "appreciate":

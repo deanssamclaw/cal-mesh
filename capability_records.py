@@ -417,8 +417,9 @@ RECORDS = (
                    "or replies to one of Cal's own messages, and asks nothing.",
         "who": "anyone",
         "out_of_scope": [
-            {"limit": "A question, or any word like but, not, no or wrong, means it is not a plain "
-                      "thank-you, and it gets nothing.", "where": "thanks.py:match"},
+            {"limit": "Every word must be thank-you vocabulary or warm filler, and every character "
+                      "plain text or a friendly emoji. Anything else (a question, a request, "
+                      "sarcasm, another person) gets nothing.", "where": "thanks.py:match"},
             {"limit": "Never a thanks meant for another station; once per sender per day, a daily "
                       "cap, broadcasts only, never into a busy channel.",
              "where": "responder.py:plan_thanks"},

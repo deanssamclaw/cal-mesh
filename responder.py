@@ -1850,8 +1850,11 @@ def plan_thanks(cfg, st, rec, ours, ts=None, own_ids=None, name_of=None):
     r = _wish_gates(cfg, rec, ours, own_ids, "THANKS_REPLY_ENABLED", gates, no)
     if r:
         return r
+    # A packet id is an int; True == 1 and 111.0 == 111 in Python, so anything else is not a
+    # reply to Cal however it compares (review 2026-12-10).
     rt = rec.get("reply_to")
-    to_cal = bool(rt) and own_ids is not None and rt in own_ids
+    to_cal = (isinstance(rt, int) and not isinstance(rt, bool) and rt != 0
+              and own_ids is not None and rt in own_ids)
     kind = _thx.match(rec.get("text", ""), reply_to_cal=to_cal)
     if not mark("thanks_to_cal", kind is not None):
         return no("not_thanks_to_cal")
@@ -1859,10 +1862,17 @@ def plan_thanks(cfg, st, rec, ours, ts=None, own_ids=None, name_of=None):
     if not mark("timezone", today is not None):
         return no("thanks_bad_timezone")
     day = today.isoformat()
-    if not mark("sender_once_a_day", (st.get("thanks_per_sender") or {}).get(sender) != day):
+    # State is read defensively: a corrupt state file must refuse, never raise. A count that is
+    # not a plain non-negative int reads as the cap spent (fail closed).
+    per = st.get("thanks_per_sender")
+    per = per if isinstance(per, dict) else {}
+    if not mark("sender_once_a_day", per.get(sender) != day):
         return no("thanks_sender_today")
-    used = (st.get("thanks_day") or {}).get(day, 0)
-    if not mark("daily_budget", used < _int_cfg(cfg, "THANKS_MAX_PER_DAY", DEFAULTS["THANKS_MAX_PER_DAY"])):
+    dd = st.get("thanks_day")
+    used = (dd if isinstance(dd, dict) else {}).get(day, 0)
+    cap = _int_cfg(cfg, "THANKS_MAX_PER_DAY", DEFAULTS["THANKS_MAX_PER_DAY"])
+    ok_used = isinstance(used, int) and not isinstance(used, bool) and used >= 0
+    if not mark("daily_budget", ok_used and used < cap):
         return no("thanks_budget_spent")
     busy, util, why = channel_busy(cfg, ts=ts)
     if not mark("channel_quiet", not busy):
@@ -1878,15 +1888,19 @@ def plan_thanks(cfg, st, rec, ours, ts=None, own_ids=None, name_of=None):
 
 
 def commit_thanks(st, sender, day):
-    """Spend the budget and advance the rotation. Separate so a send that fails costs nothing."""
-    st.setdefault("thanks_per_sender", {})[sender] = day
-    d = st.setdefault("thanks_day", {})
-    d[day] = d.get(day, 0) + 1
-    for k in [k for k in d if k < day]:
-        del d[k]
-    tp = st["thanks_per_sender"]
-    for s_ in [s_ for s_, v in tp.items() if v < day]:
-        del tp[s_]
+    """Spend the budget and advance the rotation. Separate so a send that fails costs nothing.
+
+    NEVER RAISES on corrupt state: this runs AFTER the reply is enqueued, so an exception here
+    would leave an on-air reply with no decision record and a budget half-spent (review
+    2026-12-10). Anything malformed is repaired to the shape this writes."""
+    tp = st.get("thanks_per_sender")
+    tp = {k: v for k, v in tp.items() if isinstance(v, str) and v >= day} if isinstance(tp, dict) else {}
+    tp[sender] = day
+    st["thanks_per_sender"] = tp
+    d = st.get("thanks_day")
+    n = d.get(day) if isinstance(d, dict) else None
+    n = n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else 0
+    st["thanks_day"] = {day: n + 1}
     t = st.get("thanks_turn", 0)
     st["thanks_turn"] = (t if isinstance(t, int) and not isinstance(t, bool) and t >= 0 else 0) + 1
 
